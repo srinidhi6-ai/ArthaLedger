@@ -1,0 +1,437 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default deny all reads and writes
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Reusable Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isBoundedStringList(arr, maxItems) {
+      return arr is list && arr.size() <= maxItems && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 400));
+    }
+
+    function isValidLifeProfile(lp) {
+      return lp is map
+        && lp.keys().hasAll([
+          'investorAge',
+          'retirementTargetAge',
+          'maritalStatus',
+          'dependentsCount',
+          'childrenAges',
+          'riskAppetite',
+          'employmentStability',
+          'emergencyFundMonths',
+          'monthlyHouseholdExpense',
+          'majorLiabilities',
+          'upcomingGoals',
+          'taxResidencyAndBracket',
+          'familyHealthAndInsurance'
+        ])
+        && lp.keys().hasOnly([
+          'investorAge',
+          'retirementTargetAge',
+          'maritalStatus',
+          'dependentsCount',
+          'childrenAges',
+          'riskAppetite',
+          'employmentStability',
+          'emergencyFundMonths',
+          'monthlyHouseholdExpense',
+          'majorLiabilities',
+          'upcomingGoals',
+          'taxResidencyAndBracket',
+          'familyHealthAndInsurance'
+        ])
+        && lp.investorAge is int && lp.investorAge >= 0 && lp.investorAge <= 110
+        && lp.retirementTargetAge is int && lp.retirementTargetAge >= 0 && lp.retirementTargetAge <= 110
+        && lp.maritalStatus in ['Single', 'Married', 'Married with Kids', 'Empty Nester', 'Retired']
+        && lp.dependentsCount is int && lp.dependentsCount >= 0 && lp.dependentsCount <= 20
+        && isOptionalString(lp.childrenAges, 80)
+        && lp.riskAppetite in ['Conservative', 'Moderate', 'Balanced Growth', 'Aggressive']
+        && lp.employmentStability in ['Salaried Stable', 'Variable / Tech', 'Business / Self-Employed', 'Retired']
+        && lp.emergencyFundMonths is int && lp.emergencyFundMonths >= 0 && lp.emergencyFundMonths <= 120
+        && (lp.monthlyHouseholdExpense is int || lp.monthlyHouseholdExpense is float) && lp.monthlyHouseholdExpense >= 0
+        && isOptionalString(lp.majorLiabilities, 240)
+        && isOptionalString(lp.upcomingGoals, 400)
+        && isOptionalString(lp.taxResidencyAndBracket, 120)
+        && isOptionalString(lp.familyHealthAndInsurance, 200);
+    }
+
+    function isBoundedHoldingAnalyses(arr, maxItems) {
+      return arr is list
+        && arr.size() <= maxItems
+        && (
+          arr.size() == 0
+          || (
+            arr[0] is map
+            && arr[0].keys().hasAll([
+              'holdingId',
+              'symbol',
+              'name',
+              'ownerRelation',
+              'assetClass',
+              'verdict',
+              'portfolioRole',
+              'sipGuidance',
+              'analysis',
+              'recommendedAction'
+            ])
+            && arr[0].keys().hasOnly([
+              'holdingId',
+              'symbol',
+              'name',
+              'ownerRelation',
+              'assetClass',
+              'verdict',
+              'portfolioRole',
+              'sipGuidance',
+              'analysis',
+              'recommendedAction'
+            ])
+            && isOptionalString(arr[0].holdingId, 128)
+            && isOptionalString(arr[0].symbol, 40)
+            && isOptionalString(arr[0].name, 160)
+            && isOptionalString(arr[0].ownerRelation, 40)
+            && isOptionalString(arr[0].assetClass, 40)
+            && arr[0].verdict in ['STRONG_HOLD', 'ACCUMULATE', 'HOLD', 'TRIM_REBALANCE', 'REVIEW_EXIT']
+            && isOptionalString(arr[0].portfolioRole, 80)
+            && isOptionalString(arr[0].sipGuidance, 200)
+            && isOptionalString(arr[0].analysis, 800)
+            && isOptionalString(arr[0].recommendedAction, 400)
+          )
+        );
+    }
+
+    // Validation Blueprint: UserSettings
+    function isValidUserSettings(data) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isNonEmptyString(data.email, 200)
+        && isNonEmptyString(data.displayName, 120)
+        && data.baseCurrency in ['INR', 'USD']
+        && data.autoDailySync is bool
+        && isOptionalString(data.lastDailySyncDate, 10)
+        && (data.lastDailySyncDate == '' || isValidDateStr(data.lastDailySyncDate))
+        && (data.usdToInr is int || data.usdToInr is float)
+        && data.usdToInr > 0
+        && data.usdToInr < 10000
+        && (!('lifeProfile' in data) || isValidLifeProfile(data.lifeProfile))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Holding
+    function isValidHolding(data) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isNonEmptyString(data.name, 160)
+        && isNonEmptyString(data.symbol, 40)
+        && data.assetClass in ['IN_EQUITY', 'US_EQUITY', 'GLOBAL_EQUITY', 'MUTUAL_FUND', 'NPS', 'EPF', 'BOND', 'REIT', 'INVIT', 'OTHER']
+        && data.geography in ['INDIA', 'US', 'GLOBAL']
+        && data.currency in ['INR', 'USD']
+        && isOptionalString(data.exchange, 40)
+        && (data.quantity is int || data.quantity is float)
+        && data.quantity >= 0
+        && (data.avgCost is int || data.avgCost is float)
+        && data.avgCost >= 0
+        && (data.currentPrice is int || data.currentPrice is float)
+        && data.currentPrice >= 0
+        && (data.previousClose is int || data.previousClose is float)
+        && data.previousClose >= 0
+        && (data.couponRate is int || data.couponRate is float)
+        && data.couponRate >= 0
+        && data.couponRate <= 100
+        && (!('sipAmount' in data) || ((data.sipAmount is int || data.sipAmount is float) && data.sipAmount >= 0))
+        && (!('sipDay' in data) || (data.sipDay is int && data.sipDay >= 0 && data.sipDay <= 31))
+        && (!('ownerRelation' in data) || data.ownerRelation in ['Self', 'Spouse', 'Son', 'Daughter', 'Parent', 'HUF', 'Joint', 'Other'])
+        && (!('holderName' in data) || isOptionalString(data.holderName, 80))
+        && isOptionalString(data.maturityDate, 20)
+        && data.source in ['MANUAL', 'STATEMENT', 'DAILY_SYNC']
+        && isOptionalString(data.notes, 400)
+        && isValidDateStr(data.lastPriceDate)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: DailySnapshot
+    function isValidSnapshot(data) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidDateStr(data.date)
+        && (data.totalValueInr is int || data.totalValueInr is float) && data.totalValueInr >= 0
+        && (data.totalCostInr is int || data.totalCostInr is float) && data.totalCostInr >= 0
+        && (data.totalValueUsd is int || data.totalValueUsd is float) && data.totalValueUsd >= 0
+        && (data.usdToInr is int || data.usdToInr is float) && data.usdToInr > 0
+        && (data.dayChangeInr is int || data.dayChangeInr is float)
+        && (data.holdingsCount is int || data.holdingsCount is float) && data.holdingsCount >= 0
+        && (data.indiaValueInr is int || data.indiaValueInr is float) && data.indiaValueInr >= 0
+        && (data.usValueInr is int || data.usValueInr is float) && data.usValueInr >= 0
+        && (data.globalValueInr is int || data.globalValueInr is float) && data.globalValueInr >= 0
+        && (data.equityValueInr is int || data.equityValueInr is float) && data.equityValueInr >= 0
+        && (data.retirementValueInr is int || data.retirementValueInr is float) && data.retirementValueInr >= 0
+        && (data.fixedIncomeValueInr is int || data.fixedIncomeValueInr is float) && data.fixedIncomeValueInr >= 0
+        && (data.realAssetsValueInr is int || data.realAssetsValueInr is float) && data.realAssetsValueInr >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: StatementImport
+    function isValidStatementImport(data) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isNonEmptyString(data.fileName, 160)
+        && isNonEmptyString(data.brokerOrInstitution, 120)
+        && isOptionalString(data.statementDate, 20)
+        && (data.itemsCount is int || data.itemsCount is float) && data.itemsCount >= 0
+        && data.status == 'APPLIED'
+        && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: MarketRecommendation
+    function isValidRecommendation(data) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidDateStr(data.generatedDate)
+        && (!('lifeContextSnapshot' in data) || isOptionalString(data.lifeContextSnapshot, 600))
+        && isNonEmptyString(data.summary, 2000)
+        && isNonEmptyString(data.indiaOutlook, 3000)
+        && isNonEmptyString(data.usOutlook, 3000)
+        && isNonEmptyString(data.globalOutlook, 3000)
+        && isBoundedStringList(data.indiaActions, 8)
+        && isBoundedStringList(data.usActions, 8)
+        && isBoundedStringList(data.globalActions, 8)
+        && (!('holdingAnalyses' in data) || isBoundedHoldingAnalyses(data.holdingAnalyses, 200))
+        && isBoundedStringList(data.sources, 8)
+        && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: AdvisorChatMessage
+    function isValidAdvisorMessage(data) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.role in ['user', 'assistant']
+        && isNonEmptyString(data.content, 4000)
+        && (!('followUpQuestions' in data) || isBoundedStringList(data.followUpQuestions, 5))
+        && (!('suggestedProfileSummary' in data) || isOptionalString(data.suggestedProfileSummary, 400))
+        && (!('profileApplied' in data) || data.profileApplied is bool)
+        && (!('suggestedRecordSummary' in data) || isOptionalString(data.suggestedRecordSummary, 400))
+        && (!('recordCorrectionsApplied' in data) || data.recordCorrectionsApplied is bool)
+        && data.createdAt is timestamp;
+    }
+
+    // Users Root Document (Owner-only PII Isolation)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && incoming().keys().hasAll(['uid', 'email', 'displayName', 'baseCurrency', 'autoDailySync', 'lastDailySyncDate', 'usdToInr', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'displayName', 'baseCurrency', 'autoDailySync', 'lastDailySyncDate', 'usdToInr', 'lifeProfile', 'createdAt', 'updatedAt'])
+        && isValidUserSettings(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserSettings(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update Preferences
+          incoming().diff(existing()).affectedKeys().hasOnly(['baseCurrency', 'autoDailySync', 'displayName', 'updatedAt'])
+          ||
+          // Action: Record Daily Sync State
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastDailySyncDate', 'usdToInr', 'updatedAt'])
+          ||
+          // Action: Update Investor & Family Life Profile
+          incoming().diff(existing()).affectedKeys().hasOnly(['lifeProfile', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // Subcollection: Holdings
+      match /holdings/{holdingId} {
+        allow get: if isOwner(userId) && isValidId(holdingId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(holdingId)
+          && incoming().keys().hasAll(['uid', 'name', 'symbol', 'assetClass', 'geography', 'currency', 'exchange', 'quantity', 'avgCost', 'currentPrice', 'previousClose', 'couponRate', 'sipAmount', 'sipDay', 'ownerRelation', 'holderName', 'maturityDate', 'source', 'notes', 'lastPriceDate', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'name', 'symbol', 'assetClass', 'geography', 'currency', 'exchange', 'quantity', 'avgCost', 'currentPrice', 'previousClose', 'couponRate', 'sipAmount', 'sipDay', 'ownerRelation', 'holderName', 'maturityDate', 'source', 'notes', 'lastPriceDate', 'createdAt', 'updatedAt'])
+          && isValidHolding(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUser(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(holdingId)
+          && isValidHolding(incoming())
+          && hasParentUser(userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Manual Holding Edit
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'symbol', 'assetClass', 'geography', 'currency', 'exchange', 'quantity', 'avgCost', 'currentPrice', 'previousClose', 'couponRate', 'sipAmount', 'sipDay', 'ownerRelation', 'holderName', 'maturityDate', 'source', 'notes', 'lastPriceDate', 'updatedAt'])
+            ||
+            // Action: Daily Price Sync
+            incoming().diff(existing()).affectedKeys().hasOnly(['currentPrice', 'previousClose', 'lastPriceDate', 'source', 'updatedAt'])
+            ||
+            // Action: Statement Auto-Update
+            incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'avgCost', 'currentPrice', 'previousClose', 'couponRate', 'sipAmount', 'sipDay', 'ownerRelation', 'holderName', 'source', 'lastPriceDate', 'notes', 'updatedAt'])
+            ||
+            // Action: Log SIP Installment
+            incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'avgCost', 'sipAmount', 'sipDay', 'source', 'lastPriceDate', 'updatedAt'])
+            ||
+            // Action: Inline Relation Assignment
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerRelation', 'holderName', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(holdingId);
+      }
+
+      // Subcollection: Daily Snapshots
+      match /snapshots/{snapshotId} {
+        allow get: if isOwner(userId) && isValidId(snapshotId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(snapshotId)
+          && snapshotId == incoming().date
+          && incoming().keys().hasAll(['uid', 'date', 'totalValueInr', 'totalCostInr', 'totalValueUsd', 'usdToInr', 'dayChangeInr', 'holdingsCount', 'indiaValueInr', 'usValueInr', 'globalValueInr', 'equityValueInr', 'retirementValueInr', 'fixedIncomeValueInr', 'realAssetsValueInr', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'date', 'totalValueInr', 'totalCostInr', 'totalValueUsd', 'usdToInr', 'dayChangeInr', 'holdingsCount', 'indiaValueInr', 'usValueInr', 'globalValueInr', 'equityValueInr', 'retirementValueInr', 'fixedIncomeValueInr', 'realAssetsValueInr', 'createdAt', 'updatedAt'])
+          && isValidSnapshot(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUser(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(snapshotId)
+          && snapshotId == existing().date
+          && isValidSnapshot(incoming())
+          && hasParentUser(userId)
+          && incoming().uid == existing().uid
+          && incoming().date == existing().date
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['totalValueInr', 'totalCostInr', 'totalValueUsd', 'usdToInr', 'dayChangeInr', 'holdingsCount', 'indiaValueInr', 'usValueInr', 'globalValueInr', 'equityValueInr', 'retirementValueInr', 'fixedIncomeValueInr', 'realAssetsValueInr', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(snapshotId);
+      }
+
+      // Subcollection: Statement Imports (Terminal Audit Record)
+      match /statementImports/{importId} {
+        allow get: if isOwner(userId) && isValidId(importId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(importId)
+          && incoming().keys().hasAll(['uid', 'fileName', 'brokerOrInstitution', 'statementDate', 'itemsCount', 'status', 'createdAt'])
+          && incoming().keys().hasOnly(['uid', 'fileName', 'brokerOrInstitution', 'statementDate', 'itemsCount', 'status', 'createdAt'])
+          && isValidStatementImport(incoming())
+          && incoming().createdAt == request.time
+          && hasParentUser(userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(importId);
+      }
+
+      // Subcollection: Market Recommendations (Immutable Insight Snapshots)
+      match /recommendations/{recId} {
+        allow get: if isOwner(userId) && isValidId(recId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(recId)
+          && incoming().keys().hasAll(['uid', 'generatedDate', 'summary', 'indiaOutlook', 'usOutlook', 'globalOutlook', 'indiaActions', 'usActions', 'globalActions', 'sources', 'createdAt'])
+          && incoming().keys().hasOnly(['uid', 'generatedDate', 'lifeContextSnapshot', 'summary', 'indiaOutlook', 'usOutlook', 'globalOutlook', 'indiaActions', 'usActions', 'globalActions', 'holdingAnalyses', 'sources', 'createdAt'])
+          && isValidRecommendation(incoming())
+          && incoming().createdAt == request.time
+          && hasParentUser(userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(recId);
+      }
+
+      // Subcollection: Advisor Chat Messages
+      match /advisorMessages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(messageId)
+          && incoming().keys().hasAll(['uid', 'role', 'content', 'createdAt'])
+          && incoming().keys().hasOnly(['uid', 'role', 'content', 'followUpQuestions', 'suggestedProfileSummary', 'profileApplied', 'suggestedRecordSummary', 'recordCorrectionsApplied', 'createdAt'])
+          && isValidAdvisorMessage(incoming())
+          && incoming().createdAt == request.time
+          && hasParentUser(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(messageId)
+          && isValidAdvisorMessage(incoming())
+          && hasParentUser(userId)
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().content == existing().content
+          && incoming().createdAt == existing().createdAt
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['profileApplied'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['recordCorrectionsApplied'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+    }
+  }
+}

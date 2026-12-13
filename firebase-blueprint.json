@@ -1,0 +1,405 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Private portfolio preferences and daily sync state for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "baseCurrency": {
+          "type": "string",
+          "enum": ["INR", "USD"]
+        },
+        "autoDailySync": {
+          "type": "boolean"
+        },
+        "lastDailySyncDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "usdToInr": {
+          "type": "number"
+        },
+        "lifeProfile": {
+          "type": "object",
+          "description": "Investor and family life stage, risk profile, goals, liabilities, and insurance context."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "baseCurrency",
+        "autoDailySync",
+        "lastDailySyncDate",
+        "usdToInr",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Holding": {
+      "title": "Holding",
+      "description": "Individual portfolio asset across stocks, NPS, EPF, bonds, REITs, InvITs, mutual funds, or other instruments.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "assetClass": {
+          "type": "string",
+          "enum": [
+            "IN_EQUITY",
+            "US_EQUITY",
+            "GLOBAL_EQUITY",
+            "MUTUAL_FUND",
+            "NPS",
+            "EPF",
+            "BOND",
+            "REIT",
+            "INVIT",
+            "OTHER"
+          ]
+        },
+        "geography": {
+          "type": "string",
+          "enum": ["INDIA", "US", "GLOBAL"]
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["INR", "USD"]
+        },
+        "exchange": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "avgCost": {
+          "type": "number"
+        },
+        "currentPrice": {
+          "type": "number"
+        },
+        "previousClose": {
+          "type": "number"
+        },
+        "couponRate": {
+          "type": "number"
+        },
+        "sipAmount": {
+          "type": "number"
+        },
+        "sipDay": {
+          "type": "number"
+        },
+        "ownerRelation": {
+          "type": "string",
+          "enum": ["Self", "Spouse", "Son", "Daughter", "Parent", "HUF", "Joint", "Other"]
+        },
+        "holderName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "maturityDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "source": {
+          "type": "string",
+          "enum": ["MANUAL", "STATEMENT", "DAILY_SYNC"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "lastPriceDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "symbol",
+        "assetClass",
+        "geography",
+        "currency",
+        "exchange",
+        "quantity",
+        "avgCost",
+        "currentPrice",
+        "previousClose",
+        "couponRate",
+        "maturityDate",
+        "source",
+        "notes",
+        "lastPriceDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailySnapshot": {
+      "title": "DailySnapshot",
+      "description": "End-of-day or intraday consolidated portfolio valuation snapshot keyed by YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "totalValueInr": { "type": "number" },
+        "totalCostInr": { "type": "number" },
+        "totalValueUsd": { "type": "number" },
+        "usdToInr": { "type": "number" },
+        "dayChangeInr": { "type": "number" },
+        "holdingsCount": { "type": "number" },
+        "indiaValueInr": { "type": "number" },
+        "usValueInr": { "type": "number" },
+        "globalValueInr": { "type": "number" },
+        "equityValueInr": { "type": "number" },
+        "retirementValueInr": { "type": "number" },
+        "fixedIncomeValueInr": { "type": "number" },
+        "realAssetsValueInr": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "date",
+        "totalValueInr",
+        "totalCostInr",
+        "totalValueUsd",
+        "usdToInr",
+        "dayChangeInr",
+        "holdingsCount",
+        "indiaValueInr",
+        "usValueInr",
+        "globalValueInr",
+        "equityValueInr",
+        "retirementValueInr",
+        "fixedIncomeValueInr",
+        "realAssetsValueInr",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StatementImport": {
+      "title": "StatementImport",
+      "description": "Record of an uploaded or pasted financial statement applied to the portfolio.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "brokerOrInstitution": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "statementDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "itemsCount": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["APPLIED"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "fileName",
+        "brokerOrInstitution",
+        "statementDate",
+        "itemsCount",
+        "status",
+        "createdAt"
+      ]
+    },
+    "MarketRecommendation": {
+      "title": "MarketRecommendation",
+      "description": "Saved India, US, and Global market recommendation report grounded in current market data.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "generatedDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "lifeContextSnapshot": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "indiaOutlook": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3000
+        },
+        "usOutlook": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3000
+        },
+        "globalOutlook": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3000
+        },
+        "indiaActions": { "type": "array" },
+        "usActions": { "type": "array" },
+        "globalActions": { "type": "array" },
+        "holdingAnalyses": { "type": "array" },
+        "sources": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "generatedDate",
+        "summary",
+        "indiaOutlook",
+        "usOutlook",
+        "globalOutlook",
+        "indiaActions",
+        "usActions",
+        "globalActions",
+        "sources",
+        "createdAt"
+      ]
+    },
+    "AdvisorChatMessage": {
+      "title": "AdvisorChatMessage",
+      "description": "Persisted conversational advisor message with follow-up questions and optional extracted life-status summary.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "followUpQuestions": { "type": "array" },
+        "suggestedProfileSummary": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "profileApplied": { "type": "boolean" },
+        "suggestedRecordSummary": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "recordCorrectionsApplied": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "content", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Owner-only user settings, currency preference, and daily sync metadata."
+    },
+    "/users/{userId}/holdings/{holdingId}": {
+      "schema": { "$ref": "#/entities/Holding" },
+      "description": "Individual portfolio holdings owned by the user."
+    },
+    "/users/{userId}/snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/DailySnapshot" },
+      "description": "Daily portfolio valuation snapshots keyed by YYYY-MM-DD."
+    },
+    "/users/{userId}/statementImports/{importId}": {
+      "schema": { "$ref": "#/entities/StatementImport" },
+      "description": "Audit log of processed statements."
+    },
+    "/users/{userId}/recommendations/{recId}": {
+      "schema": { "$ref": "#/entities/MarketRecommendation" },
+      "description": "Persisted India, US, and Global market recommendation reports."
+    },
+    "/users/{userId}/advisorMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/AdvisorChatMessage" },
+      "description": "Interactive advisor chat conversation messages and clarifying questions."
+    }
+  }
+}

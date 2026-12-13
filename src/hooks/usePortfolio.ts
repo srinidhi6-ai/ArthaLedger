@@ -1,0 +1,1400 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import { computePortfolioMetrics, getTodayDateStr } from '../lib/portfolioUtils';
+import type {
+  AdvisorChatMessage,
+  AdvisorChatResponse,
+  ChatHoldingOperation,
+  CurrencyCode,
+  DailySnapshot,
+  DailyUpdateResponse,
+  Holding,
+  HoldingInput,
+  InvestorLifeProfile,
+  MarketRecommendationData,
+  OwnerRelation,
+  ParsedStatementItem,
+  StatementImportRecord,
+  UserSettings,
+} from '../types/portfolio';
+
+export function sanitizeLifeProfile(input: InvestorLifeProfile): InvestorLifeProfile {
+  const clampInt = (val: unknown, min: number, max: number) => {
+    const n = Math.round(Number(val));
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : min;
+  };
+  return {
+    investorAge: clampInt(input.investorAge, 0, 110),
+    retirementTargetAge: clampInt(input.retirementTargetAge, 0, 110),
+    maritalStatus: input.maritalStatus || 'Married',
+    dependentsCount: clampInt(input.dependentsCount, 0, 20),
+    childrenAges: String(input.childrenAges || '').trim().slice(0, 80),
+    riskAppetite: input.riskAppetite || 'Balanced Growth',
+    employmentStability: input.employmentStability || 'Salaried Stable',
+    emergencyFundMonths: clampInt(input.emergencyFundMonths, 0, 120),
+    monthlyHouseholdExpense: Math.max(
+      0,
+      Number.isFinite(Number(input.monthlyHouseholdExpense)) ? Number(input.monthlyHouseholdExpense) : 0,
+    ),
+    majorLiabilities: String(input.majorLiabilities || '').trim().slice(0, 240),
+    upcomingGoals: String(input.upcomingGoals || '').trim().slice(0, 400),
+    taxResidencyAndBracket: String(input.taxResidencyAndBracket || '').trim().slice(0, 120),
+    familyHealthAndInsurance: String(input.familyHealthAndInsurance || '').trim().slice(0, 200),
+  };
+}
+
+function sanitizeHoldingInput(input: HoldingInput) {
+  const today = getTodayDateStr();
+  return {
+    name: (input.name || 'Unnamed Asset').trim().slice(0, 160),
+    symbol: (input.symbol || 'ASSET').trim().toUpperCase().slice(0, 40),
+    assetClass: input.assetClass,
+    geography: input.geography,
+    currency: input.currency,
+    exchange: (input.exchange || '').trim().slice(0, 40),
+    quantity: Math.max(0, Number.isFinite(input.quantity) ? Number(input.quantity) : 0),
+    avgCost: Math.max(0, Number.isFinite(input.avgCost) ? Number(input.avgCost) : 0),
+    currentPrice: Math.max(0, Number.isFinite(input.currentPrice) ? Number(input.currentPrice) : 0),
+    previousClose: Math.max(
+      0,
+      Number.isFinite(input.previousClose) ? Number(input.previousClose) : Number(input.currentPrice) || 0,
+    ),
+    couponRate: Math.min(100, Math.max(0, Number.isFinite(input.couponRate) ? Number(input.couponRate) : 0)),
+    sipAmount: Math.max(0, Number.isFinite(input.sipAmount) ? Number(input.sipAmount) : 0),
+    sipDay: Math.min(31, Math.max(0, Math.round(Number.isFinite(input.sipDay) ? Number(input.sipDay) : 0))),
+    ownerRelation: input.ownerRelation || 'Self',
+    holderName: (input.holderName || '').trim().slice(0, 80),
+    maturityDate: (input.maturityDate || '').trim().slice(0, 20),
+    source: input.source || 'MANUAL',
+    notes: (input.notes || '').trim().slice(0, 400),
+    lastPriceDate: /^\d{4}-\d{2}-\d{2}$/.test(input.lastPriceDate) ? input.lastPriceDate : today,
+  };
+}
+
+export function usePortfolio() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [settings, setSettings] = useState<UserSettings | null>(null);
+  const [holdings, setHoldings] = useState<Holding[]>([]);
+  const [snapshots, setSnapshots] = useState<DailySnapshot[]>([]);
+  const [statementImports, setStatementImports] = useState<StatementImportRecord[]>([]);
+  const [recommendations, setRecommendations] = useState<MarketRecommendationData[]>([]);
+  const [advisorMessages, setAdvisorMessages] = useState<AdvisorChatMessage[]>([]);
+  const [chatPatches, setChatPatches] = useState<Record<string, Partial<InvestorLifeProfile>>>({});
+  const [chatHoldingOps, setChatHoldingOps] = useState<Record<string, ChatHoldingOperation[]>>({});
+  const [isChatResponding, setIsChatResponding] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [dataLoading, setDataLoading] = useState(true);
+  const [isSyncingDaily, setIsSyncingDaily] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [isGeneratingInsights, setIsGeneratingInsights] = useState(false);
+
+  const autoSyncTriggeredRef = useRef<string | null>(null);
+  const settingsReadyRef = useRef(false);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthReady(true);
+      if (!firebaseUser) {
+        setSettings(null);
+        setHoldings([]);
+        setSnapshots([]);
+        setStatementImports([]);
+        setRecommendations([]);
+        setAdvisorMessages([]);
+        setChatPatches({});
+        setChatHoldingOps({});
+        setChatError(null);
+        setDataLoading(false);
+        settingsReadyRef.current = false;
+        autoSyncTriggeredRef.current = null;
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Ensure user profile document exists and subscribe to user data
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    const uid = user.uid;
+    let cancelled = false;
+    setDataLoading(true);
+
+    const userDocRef = doc(db, 'users', uid);
+
+    async function ensureUserDoc() {
+      try {
+        const snap = await getDoc(userDocRef);
+        if (!snap.exists() && !cancelled) {
+          const initialSettings: UserSettings = {
+            uid,
+            email: (user?.email || 'user@arthaledger.app').slice(0, 200),
+            displayName: (user?.displayName || 'Portfolio Investor').slice(0, 120),
+            baseCurrency: 'INR',
+            autoDailySync: true,
+            lastDailySyncDate: '',
+            usdToInr: 85.2,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          await setDoc(userDocRef, initialSettings);
+        }
+        settingsReadyRef.current = true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+      }
+    }
+
+    void ensureUserDoc();
+
+    const unsubUser = onSnapshot(
+      userDocRef,
+      (snap) => {
+        if (snap.exists()) {
+          setSettings(snap.data() as UserSettings);
+          settingsReadyRef.current = true;
+        }
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+      },
+    );
+
+    const holdingsCol = collection(db, 'users', uid, 'holdings');
+    const holdingsQ = query(holdingsCol, where('uid', '==', uid), limit(200));
+    const unsubHoldings = onSnapshot(
+      holdingsQ,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Holding, 'id'>),
+        }));
+        setHoldings(list);
+        setDataLoading(false);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/holdings`);
+      },
+    );
+
+    const snapshotsCol = collection(db, 'users', uid, 'snapshots');
+    const snapshotsQ = query(
+      snapshotsCol,
+      where('uid', '==', uid),
+      orderBy('date', 'asc'),
+      limit(90),
+    );
+    const unsubSnapshots = onSnapshot(
+      snapshotsQ,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<DailySnapshot, 'id'>),
+        }));
+        setSnapshots(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/snapshots`);
+      },
+    );
+
+    const importsCol = collection(db, 'users', uid, 'statementImports');
+    const importsQ = query(
+      importsCol,
+      where('uid', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(20),
+    );
+    const unsubImports = onSnapshot(
+      importsQ,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<StatementImportRecord, 'id'>),
+        }));
+        setStatementImports(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/statementImports`);
+      },
+    );
+
+    const recsCol = collection(db, 'users', uid, 'recommendations');
+    const recsQ = query(
+      recsCol,
+      where('uid', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(10),
+    );
+    const unsubRecs = onSnapshot(
+      recsQ,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<MarketRecommendationData, 'id'>),
+        }));
+        setRecommendations(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/recommendations`);
+      },
+    );
+
+    const chatCol = collection(db, 'users', uid, 'advisorMessages');
+    const chatQ = query(
+      chatCol,
+      where('uid', '==', uid),
+      orderBy('createdAt', 'asc'),
+      limit(60),
+    );
+    const unsubChat = onSnapshot(
+      chatQ,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<AdvisorChatMessage, 'id'>),
+        }));
+        setAdvisorMessages(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/advisorMessages`);
+      },
+    );
+
+    return () => {
+      cancelled = true;
+      unsubUser();
+      unsubHoldings();
+      unsubSnapshots();
+      unsubImports();
+      unsubRecs();
+      unsubChat();
+    };
+  }, [authReady, user]);
+
+  const usdToInr = settings?.usdToInr && settings.usdToInr > 0 ? settings.usdToInr : 85.2;
+  const baseCurrency: CurrencyCode = settings?.baseCurrency ?? 'INR';
+
+  const metrics = useMemo(
+    () => computePortfolioMetrics(holdings, usdToInr),
+    [holdings, usdToInr],
+  );
+
+  const upsertTodaySnapshot = useCallback(
+    async (targetHoldings: Holding[], rate: number) => {
+      if (!user) return;
+      const uid = user.uid;
+      const today = getTodayDateStr();
+      const computed = computePortfolioMetrics(targetHoldings, rate);
+      const snapRef = doc(db, 'users', uid, 'snapshots', today);
+
+      const payload = {
+        totalValueInr: Number(computed.totalValueInr.toFixed(2)),
+        totalCostInr: Number(computed.totalCostInr.toFixed(2)),
+        totalValueUsd: Number(computed.totalValueUsd.toFixed(2)),
+        usdToInr: Number(rate.toFixed(2)),
+        dayChangeInr: Number(computed.dayChangeInr.toFixed(2)),
+        holdingsCount: targetHoldings.length,
+        indiaValueInr: Number(computed.indiaValueInr.toFixed(2)),
+        usValueInr: Number(computed.usValueInr.toFixed(2)),
+        globalValueInr: Number(computed.globalValueInr.toFixed(2)),
+        equityValueInr: Number(computed.equityValueInr.toFixed(2)),
+        retirementValueInr: Number(computed.retirementValueInr.toFixed(2)),
+        fixedIncomeValueInr: Number(computed.fixedIncomeValueInr.toFixed(2)),
+        realAssetsValueInr: Number(computed.realAssetsValueInr.toFixed(2)),
+      };
+
+      try {
+        const existingSnap = await getDoc(snapRef);
+        if (existingSnap.exists()) {
+          await updateDoc(snapRef, {
+            ...payload,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(snapRef, {
+            uid,
+            date: today,
+            ...payload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `users/${uid}/snapshots/${today}`);
+      }
+    },
+    [user],
+  );
+
+  const signInWithGoogle = useCallback(async () => {
+    await signInWithPopup(auth, googleProvider);
+  }, []);
+
+  const signOutUser = useCallback(async () => {
+    await signOut(auth);
+  }, []);
+
+  const updatePreferences = useCallback(
+    async (updates: { baseCurrency?: CurrencyCode; autoDailySync?: boolean }) => {
+      if (!user) return;
+      const uid = user.uid;
+      const userRef = doc(db, 'users', uid);
+      try {
+        await updateDoc(userRef, {
+          ...updates,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+      }
+    },
+    [user],
+  );
+
+  const updateLifeProfile = useCallback(
+    async (profile: InvestorLifeProfile) => {
+      if (!user) return;
+      const uid = user.uid;
+      const userRef = doc(db, 'users', uid);
+      const sanitized = sanitizeLifeProfile(profile);
+      try {
+        await updateDoc(userRef, {
+          lifeProfile: sanitized,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+      }
+    },
+    [user],
+  );
+
+  const addHolding = useCallback(
+    async (input: HoldingInput) => {
+      if (!user) return;
+      const uid = user.uid;
+      const sanitized = sanitizeHoldingInput(input);
+      const holdingRef = doc(collection(db, 'users', uid, 'holdings'));
+      try {
+        await setDoc(holdingRef, {
+          uid,
+          ...sanitized,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        const nextHoldings: Holding[] = [
+          ...holdings,
+          { id: holdingRef.id, uid, ...sanitized },
+        ];
+        await upsertTodaySnapshot(nextHoldings, usdToInr);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `users/${uid}/holdings/${holdingRef.id}`);
+      }
+    },
+    [user, holdings, usdToInr, upsertTodaySnapshot],
+  );
+
+  const updateHolding = useCallback(
+    async (holdingId: string, input: HoldingInput) => {
+      if (!user) return;
+      const uid = user.uid;
+      const sanitized = sanitizeHoldingInput({ ...input, source: 'MANUAL' });
+      const holdingRef = doc(db, 'users', uid, 'holdings', holdingId);
+      try {
+        await updateDoc(holdingRef, {
+          ...sanitized,
+          updatedAt: serverTimestamp(),
+        });
+        const nextHoldings = holdings.map((h) =>
+          h.id === holdingId ? { ...h, ...sanitized } : h,
+        );
+        await upsertTodaySnapshot(nextHoldings, usdToInr);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/holdings/${holdingId}`);
+      }
+    },
+    [user, holdings, usdToInr, upsertTodaySnapshot],
+  );
+
+  const deleteHolding = useCallback(
+    async (holdingId: string) => {
+      if (!user) return;
+      const uid = user.uid;
+      const holdingRef = doc(db, 'users', uid, 'holdings', holdingId);
+      try {
+        await deleteDoc(holdingRef);
+        const nextHoldings = holdings.filter((h) => h.id !== holdingId);
+        await upsertTodaySnapshot(nextHoldings, usdToInr);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `users/${uid}/holdings/${holdingId}`);
+      }
+    },
+    [user, holdings, usdToInr, upsertTodaySnapshot],
+  );
+
+  const recordSipInstallment = useCallback(
+    async (holding: Holding, customAmount?: number) => {
+      if (!user) return;
+      const uid = user.uid;
+      const installment = customAmount !== undefined ? customAmount : (holding.sipAmount ?? 0);
+      if (installment <= 0) return;
+
+      const today = getTodayDateStr();
+      const isCorpus =
+        (holding.assetClass === 'EPF' || holding.assetClass === 'NPS') &&
+        holding.quantity === 1;
+
+      let nextQty = holding.quantity;
+      let nextAvgCost = holding.avgCost;
+      let nextPrice = holding.currentPrice;
+
+      if (isCorpus) {
+        nextAvgCost = Number((holding.avgCost + installment).toFixed(2));
+        nextPrice = Number((holding.currentPrice + installment).toFixed(2));
+      } else if (holding.currentPrice > 0) {
+        const addedUnits = installment / holding.currentPrice;
+        nextQty = Number((holding.quantity + addedUnits).toFixed(4));
+        const totalOldCost = holding.quantity * holding.avgCost;
+        nextAvgCost = Number(((totalOldCost + installment) / nextQty).toFixed(4));
+      } else {
+        nextAvgCost = Number((holding.avgCost + installment).toFixed(2));
+      }
+
+      const nextSipAmount = Math.max(0, Number(holding.sipAmount ?? installment));
+      const nextSipDay = Math.min(31, Math.max(0, Math.round(Number(holding.sipDay ?? 0))));
+      const holdingRef = doc(db, 'users', uid, 'holdings', holding.id);
+
+      try {
+        await updateDoc(holdingRef, {
+          quantity: nextQty,
+          avgCost: nextAvgCost,
+          ...(isCorpus ? { currentPrice: nextPrice } : {}),
+          sipAmount: nextSipAmount,
+          sipDay: nextSipDay,
+          source: 'MANUAL',
+          lastPriceDate: today,
+          updatedAt: serverTimestamp(),
+        });
+
+        const nextHoldings = holdings.map((h) =>
+          h.id === holding.id
+            ? {
+                ...h,
+                quantity: nextQty,
+                avgCost: nextAvgCost,
+                currentPrice: nextPrice,
+                sipAmount: nextSipAmount,
+                sipDay: nextSipDay,
+                source: 'MANUAL' as const,
+                lastPriceDate: today,
+              }
+            : h,
+        );
+        await upsertTodaySnapshot(nextHoldings, usdToInr);
+        setSyncMessage(
+          `Logged SIP installment (${holding.currency} ${installment.toLocaleString()}) into ${holding.symbol}.`,
+        );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/holdings/${holding.id}`);
+      }
+    },
+    [user, holdings, usdToInr, upsertTodaySnapshot],
+  );
+
+  const updateHoldingRelation = useCallback(
+    async (holdingId: string, ownerRelation: OwnerRelation, holderName = '') => {
+      if (!user) return;
+      const uid = user.uid;
+      const cleanName = holderName.trim().slice(0, 80);
+      const holdingRef = doc(db, 'users', uid, 'holdings', holdingId);
+      try {
+        await updateDoc(holdingRef, {
+          ownerRelation,
+          holderName: cleanName,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/holdings/${holdingId}`);
+      }
+    },
+    [user],
+  );
+
+  const runDailyUpdate = useCallback(
+    async (isAutomatic = false) => {
+      if (!user || holdings.length === 0 || isSyncingDaily) return;
+      const uid = user.uid;
+      const today = getTodayDateStr();
+      setIsSyncingDaily(true);
+      setSyncError(null);
+      setSyncMessage(isAutomatic ? 'Running automatic daily market sync...' : 'Fetching daily market prices...');
+
+      try {
+        const response = await fetch('/api/portfolio/daily-update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            holdings,
+            currentUsdToInr: usdToInr,
+            todayDate: today,
+          }),
+        });
+
+        const data = (await response.json()) as DailyUpdateResponse & { error?: string };
+        if (!response.ok) {
+          throw new Error(data.error || 'Daily price sync failed.');
+        }
+
+        const nextRate = data.usdToInr > 0 ? data.usdToInr : usdToInr;
+        const updatesById = new Map(data.updates.map((u) => [u.id, u]));
+
+        const batch = writeBatch(db);
+        const updatedHoldings: Holding[] = holdings.map((h) => {
+          const upd = updatesById.get(h.id);
+          if (!upd) return h;
+
+          const newPrice = upd.newPrice >= 0 ? Number(upd.newPrice) : h.currentPrice;
+          const prevClose = upd.previousClose >= 0 ? Number(upd.previousClose) : h.currentPrice;
+          const ref = doc(db, 'users', uid, 'holdings', h.id);
+          batch.update(ref, {
+            currentPrice: newPrice,
+            previousClose: prevClose,
+            lastPriceDate: today,
+            source: 'DAILY_SYNC',
+            updatedAt: serverTimestamp(),
+          });
+          return {
+            ...h,
+            currentPrice: newPrice,
+            previousClose: prevClose,
+            lastPriceDate: today,
+            source: 'DAILY_SYNC',
+          };
+        });
+
+        const userRef = doc(db, 'users', uid);
+        batch.update(userRef, {
+          lastDailySyncDate: today,
+          usdToInr: Number(nextRate.toFixed(2)),
+          updatedAt: serverTimestamp(),
+        });
+
+        try {
+          await batch.commit();
+        } catch (fsError) {
+          handleFirestoreError(fsError, OperationType.WRITE, `users/${uid}/holdings`);
+        }
+
+        await upsertTodaySnapshot(updatedHoldings, nextRate);
+
+        const quotedCount = data.updates.filter((u) => u.method === 'MARKET_QUOTE').length;
+        const accruedCount = data.updates.filter((u) => u.method === 'DAILY_ACCRUAL').length;
+        setSyncMessage(
+          `Synced ${today}: ${quotedCount} live quotes, ${accruedCount} yield accruals, USD/INR ₹${nextRate.toFixed(2)}`,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to complete daily price update.';
+        setSyncError(msg);
+        setSyncMessage(null);
+      } finally {
+        setIsSyncingDaily(false);
+      }
+    },
+    [user, holdings, isSyncingDaily, usdToInr, upsertTodaySnapshot],
+  );
+
+  // Automatic daily tracking check when dashboard loads on a new day
+  useEffect(() => {
+    if (!authReady || !user || !settings || dataLoading) return;
+    if (!settings.autoDailySync || holdings.length === 0) return;
+
+    const today = getTodayDateStr();
+    if (settings.lastDailySyncDate !== today && autoSyncTriggeredRef.current !== today) {
+      autoSyncTriggeredRef.current = today;
+      void runDailyUpdate(true);
+    }
+  }, [authReady, user, settings, dataLoading, holdings.length, runDailyUpdate]);
+
+  const applyStatementItems = useCallback(
+    async (
+      items: ParsedStatementItem[],
+      meta: { fileName: string; brokerOrInstitution: string; statementDate: string },
+    ) => {
+      if (!user) return;
+      const uid = user.uid;
+      const today = getTodayDateStr();
+      const selectedItems = items.filter((item) => item.selected);
+      if (selectedItems.length === 0) return;
+
+      const batch = writeBatch(db);
+      const nextHoldingsMap = new Map(holdings.map((h) => [h.id, h]));
+
+      for (const item of selectedItems) {
+        const sanitized = sanitizeHoldingInput({
+          name: item.name,
+          symbol: item.symbol,
+          assetClass: item.assetClass,
+          geography: item.geography,
+          currency: item.currency,
+          exchange: item.exchange,
+          quantity: item.quantity,
+          avgCost: item.avgCost,
+          currentPrice: item.currentPrice,
+          previousClose: item.currentPrice,
+          couponRate: item.couponRate,
+          sipAmount: item.sipAmount ?? 0,
+          sipDay: item.sipDay ?? 0,
+          ownerRelation: item.ownerRelation || 'Self',
+          holderName: item.holderName || '',
+          maturityDate: item.maturityDate,
+          source: 'STATEMENT',
+          notes: item.notes,
+          lastPriceDate: today,
+        });
+
+        if (item.action === 'UPDATE' && item.matchedExistingId && nextHoldingsMap.has(item.matchedExistingId)) {
+          const existing = nextHoldingsMap.get(item.matchedExistingId)!;
+          const preservedSip =
+            sanitized.sipAmount > 0 ? sanitized.sipAmount : Math.max(0, existing.sipAmount ?? 0);
+          const preservedSipDay =
+            sanitized.sipDay > 0 ? sanitized.sipDay : Math.max(0, existing.sipDay ?? 0);
+          const preservedRelation =
+            item.ownerRelation && item.ownerRelation !== 'Self'
+              ? item.ownerRelation
+              : existing.ownerRelation || sanitized.ownerRelation;
+          const preservedHolderName =
+            sanitized.holderName || existing.holderName || '';
+          const ref = doc(db, 'users', uid, 'holdings', existing.id);
+          batch.update(ref, {
+            quantity: sanitized.quantity,
+            avgCost: sanitized.avgCost,
+            currentPrice: sanitized.currentPrice,
+            previousClose: existing.currentPrice,
+            couponRate: sanitized.couponRate,
+            sipAmount: preservedSip,
+            sipDay: preservedSipDay,
+            ownerRelation: preservedRelation,
+            holderName: preservedHolderName,
+            source: 'STATEMENT',
+            lastPriceDate: today,
+            notes: sanitized.notes,
+            updatedAt: serverTimestamp(),
+          });
+          nextHoldingsMap.set(existing.id, {
+            ...existing,
+            quantity: sanitized.quantity,
+            avgCost: sanitized.avgCost,
+            currentPrice: sanitized.currentPrice,
+            previousClose: existing.currentPrice,
+            couponRate: sanitized.couponRate,
+            sipAmount: preservedSip,
+            sipDay: preservedSipDay,
+            ownerRelation: preservedRelation,
+            holderName: preservedHolderName,
+            source: 'STATEMENT',
+            lastPriceDate: today,
+            notes: sanitized.notes,
+          });
+        } else {
+          const newRef = doc(collection(db, 'users', uid, 'holdings'));
+          batch.set(newRef, {
+            uid,
+            ...sanitized,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          nextHoldingsMap.set(newRef.id, {
+            id: newRef.id,
+            uid,
+            ...sanitized,
+          });
+        }
+      }
+
+      const importRef = doc(collection(db, 'users', uid, 'statementImports'));
+      batch.set(importRef, {
+        uid,
+        fileName: (meta.fileName || 'Statement').slice(0, 160),
+        brokerOrInstitution: (meta.brokerOrInstitution || 'Brokerage / Depository').slice(0, 120),
+        statementDate: (meta.statementDate || today).slice(0, 20),
+        itemsCount: selectedItems.length,
+        status: 'APPLIED',
+        createdAt: serverTimestamp(),
+      });
+
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `users/${uid}/holdings`);
+      }
+
+      await upsertTodaySnapshot(Array.from(nextHoldingsMap.values()), usdToInr);
+    },
+    [user, holdings, usdToInr, upsertTodaySnapshot],
+  );
+
+  const generateMarketRecommendations = useCallback(
+    async (profileOverride?: InvestorLifeProfile) => {
+      if (!user || isGeneratingInsights) return;
+      const uid = user.uid;
+      setIsGeneratingInsights(true);
+      setSyncError(null);
+
+      try {
+        const activeProfile = profileOverride
+          ? sanitizeLifeProfile(profileOverride)
+          : settings?.lifeProfile ?? null;
+
+        const response = await fetch('/api/portfolio/recommendations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            baseCurrency,
+            summaryMetrics: metrics,
+            lifeProfile: activeProfile,
+            holdings: holdings.map((h) => {
+              const pnlPct =
+                h.avgCost > 0 ? ((h.currentPrice - h.avgCost) / h.avgCost) * 100 : 0;
+              return {
+                id: h.id,
+                name: h.name,
+                symbol: h.symbol,
+                assetClass: h.assetClass,
+                geography: h.geography,
+                currency: h.currency,
+                exchange: h.exchange,
+                quantity: h.quantity,
+                currentPrice: h.currentPrice,
+                avgCost: h.avgCost,
+                unrealizedPnlPct: Number(pnlPct.toFixed(2)),
+                couponRate: h.couponRate,
+                monthlySipAmount: h.sipAmount ?? 0,
+                sipDay: h.sipDay ?? 0,
+                ownerRelation: h.ownerRelation || 'Self',
+                holderName: h.holderName || '',
+                maturityDate: h.maturityDate || '',
+                notes: h.notes || '',
+              };
+            }),
+          }),
+        });
+
+        const data = (await response.json()) as MarketRecommendationData & { error?: string };
+        if (!response.ok) {
+          throw new Error(data.error || 'Failed to generate market recommendations.');
+        }
+
+        const recRef = doc(collection(db, 'users', uid, 'recommendations'));
+        const today = getTodayDateStr();
+        const VALID_VERDICTS = new Set([
+          'STRONG_HOLD',
+          'ACCUMULATE',
+          'HOLD',
+          'TRIM_REBALANCE',
+          'REVIEW_EXIT',
+        ]);
+        const normalizedAnalyses = Array.isArray(data.holdingAnalyses)
+          ? data.holdingAnalyses.slice(0, 200).map((item) => {
+              const v = String(item.verdict || 'HOLD').toUpperCase();
+              return {
+                holdingId: String(item.holdingId || '').slice(0, 128),
+                symbol: String(item.symbol || 'ASSET').slice(0, 40),
+                name: String(item.name || 'Holding').slice(0, 160),
+                ownerRelation: String(item.ownerRelation || 'Self').slice(0, 40),
+                assetClass: String(item.assetClass || 'OTHER').slice(0, 40),
+                verdict: (VALID_VERDICTS.has(v) ? v : 'HOLD') as
+                  | 'STRONG_HOLD'
+                  | 'ACCUMULATE'
+                  | 'HOLD'
+                  | 'TRIM_REBALANCE'
+                  | 'REVIEW_EXIT',
+                portfolioRole: String(item.portfolioRole || 'Core Allocation').slice(0, 80),
+                sipGuidance: String(item.sipGuidance || 'No active SIP').slice(0, 200),
+                analysis: String(item.analysis || '').slice(0, 800),
+                recommendedAction: String(item.recommendedAction || '').slice(0, 400),
+              };
+            })
+          : [];
+
+        const docPayload = {
+          uid,
+          generatedDate: /^\d{4}-\d{2}-\d{2}$/.test(data.generatedDate || '')
+            ? data.generatedDate
+            : today,
+          lifeContextSnapshot: String(data.lifeContextSnapshot || '').slice(0, 600),
+          summary: (data.summary || 'Portfolio analysis generated.').slice(0, 2000),
+          indiaOutlook: (data.indiaOutlook || 'No India outlook returned.').slice(0, 3000),
+          usOutlook: (data.usOutlook || 'No US outlook returned.').slice(0, 3000),
+          globalOutlook: (data.globalOutlook || 'No Global outlook returned.').slice(0, 3000),
+          indiaActions: (data.indiaActions || []).slice(0, 8).map((s) => String(s).slice(0, 400)),
+          usActions: (data.usActions || []).slice(0, 8).map((s) => String(s).slice(0, 400)),
+          globalActions: (data.globalActions || []).slice(0, 8).map((s) => String(s).slice(0, 400)),
+          holdingAnalyses: normalizedAnalyses,
+          sources: (data.sources || []).slice(0, 8).map((s) => String(s).slice(0, 400)),
+          createdAt: serverTimestamp(),
+        };
+
+        try {
+          await setDoc(recRef, docPayload);
+        } catch (fsError) {
+          handleFirestoreError(
+            fsError,
+            OperationType.CREATE,
+            `users/${uid}/recommendations/${recRef.id}`,
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to generate recommendations.';
+        setSyncError(msg);
+      } finally {
+        setIsGeneratingInsights(false);
+      }
+    },
+    [user, isGeneratingInsights, settings?.lifeProfile, baseCurrency, metrics, holdings],
+  );
+
+  const enrichedAdvisorMessages = useMemo(
+    () =>
+      advisorMessages.map((msg) => ({
+        ...msg,
+        suggestedProfilePatch: chatPatches[msg.id],
+        suggestedHoldingOperations: chatHoldingOps[msg.id],
+      })),
+    [advisorMessages, chatPatches, chatHoldingOps],
+  );
+
+  const sendAdvisorMessage = useCallback(
+    async (rawText: string) => {
+      const content = rawText.trim().slice(0, 3900);
+      if (!user || !content || isChatResponding) return;
+      const uid = user.uid;
+      setIsChatResponding(true);
+      setChatError(null);
+
+      try {
+        const userMsgRef = doc(collection(db, 'users', uid, 'advisorMessages'));
+        try {
+          await setDoc(userMsgRef, {
+            uid,
+            role: 'user',
+            content,
+            createdAt: serverTimestamp(),
+          });
+        } catch (fsErr) {
+          handleFirestoreError(
+            fsErr,
+            OperationType.CREATE,
+            `users/${uid}/advisorMessages/${userMsgRef.id}`,
+          );
+        }
+
+        const historyForApi = [
+          ...advisorMessages.slice(-12).map((m) => ({ role: m.role, content: m.content })),
+          { role: 'user' as const, content },
+        ];
+
+        const response = await fetch('/api/portfolio/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: historyForApi,
+            baseCurrency,
+            summaryMetrics: metrics,
+            lifeProfile: settings?.lifeProfile ?? null,
+            latestRecommendationSummary: recommendations[0]?.summary || '',
+            holdings: holdings.map((h) => {
+              const pnlPct =
+                h.avgCost > 0 ? ((h.currentPrice - h.avgCost) / h.avgCost) * 100 : 0;
+              return {
+                id: h.id,
+                name: h.name,
+                symbol: h.symbol,
+                assetClass: h.assetClass,
+                geography: h.geography,
+                currency: h.currency,
+                exchange: h.exchange,
+                quantity: h.quantity,
+                avgCost: h.avgCost,
+                currentPrice: h.currentPrice,
+                previousClose: h.previousClose,
+                unrealizedPnlPct: Number(pnlPct.toFixed(2)),
+                couponRate: h.couponRate,
+                sipAmount: h.sipAmount ?? 0,
+                sipDay: h.sipDay ?? 0,
+                ownerRelation: h.ownerRelation || 'Self',
+                holderName: h.holderName || '',
+                maturityDate: h.maturityDate || '',
+                lastPriceDate: h.lastPriceDate || '',
+                notes: h.notes || '',
+              };
+            }),
+          }),
+        });
+
+        const data = (await response.json()) as AdvisorChatResponse & { error?: string };
+        if (!response.ok) {
+          throw new Error(data.error || 'Gemini Chat LLM could not respond right now.');
+        }
+
+        const assistantRef = doc(collection(db, 'users', uid, 'advisorMessages'));
+        const followUps = (data.followUpQuestions || [])
+          .slice(0, 5)
+          .map((q) => String(q).slice(0, 380));
+        const profileSummary = String(data.suggestedProfileSummary || '').slice(0, 380);
+        const recordOps = Array.isArray(data.suggestedHoldingOperations)
+          ? data.suggestedHoldingOperations.slice(0, 20)
+          : [];
+        const recordSummary = String(data.suggestedRecordSummary || '').slice(0, 380);
+
+        if (data.suggestedProfilePatch && Object.keys(data.suggestedProfilePatch).length > 0) {
+          setChatPatches((prev) => ({
+            ...prev,
+            [assistantRef.id]: data.suggestedProfilePatch!,
+          }));
+        }
+        if (recordOps.length > 0) {
+          setChatHoldingOps((prev) => ({
+            ...prev,
+            [assistantRef.id]: recordOps,
+          }));
+        }
+
+        try {
+          await setDoc(assistantRef, {
+            uid,
+            role: 'assistant',
+            content: (data.reply || 'I reviewed your portfolio. Let me know what you would like to explore next.').slice(0, 3900),
+            followUpQuestions: followUps,
+            suggestedProfileSummary: profileSummary,
+            profileApplied: false,
+            suggestedRecordSummary: recordSummary,
+            recordCorrectionsApplied: false,
+            createdAt: serverTimestamp(),
+          });
+        } catch (fsErr) {
+          handleFirestoreError(
+            fsErr,
+            OperationType.CREATE,
+            `users/${uid}/advisorMessages/${assistantRef.id}`,
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to send message.';
+        setChatError(msg);
+      } finally {
+        setIsChatResponding(false);
+      }
+    },
+    [
+      user,
+      isChatResponding,
+      advisorMessages,
+      baseCurrency,
+      metrics,
+      settings?.lifeProfile,
+      recommendations,
+      holdings,
+    ],
+  );
+
+  const applyChatProfileUpdate = useCallback(
+    async (messageId: string, patch: Partial<InvestorLifeProfile>) => {
+      if (!user) return;
+      const uid = user.uid;
+      const base: InvestorLifeProfile = settings?.lifeProfile ?? {
+        investorAge: 36,
+        retirementTargetAge: 58,
+        maritalStatus: 'Married with Kids',
+        dependentsCount: 2,
+        childrenAges: '',
+        riskAppetite: 'Balanced Growth',
+        employmentStability: 'Salaried Stable',
+        emergencyFundMonths: 6,
+        monthlyHouseholdExpense: 100000,
+        majorLiabilities: '',
+        upcomingGoals: '',
+        taxResidencyAndBracket: 'India Resident · 30% bracket',
+        familyHealthAndInsurance: '',
+      };
+      const merged = sanitizeLifeProfile({ ...base, ...patch });
+      await updateLifeProfile(merged);
+
+      const msgRef = doc(db, 'users', uid, 'advisorMessages', messageId);
+      try {
+        await updateDoc(msgRef, { profileApplied: true });
+      } catch (fsErr) {
+        handleFirestoreError(fsErr, OperationType.UPDATE, `users/${uid}/advisorMessages/${messageId}`);
+      }
+    },
+    [user, settings?.lifeProfile, updateLifeProfile],
+  );
+
+  const applyChatRecordCorrections = useCallback(
+    async (messageId: string, operations: ChatHoldingOperation[]) => {
+      if (!user || operations.length === 0) return;
+      const uid = user.uid;
+      const today = getTodayDateStr();
+      const batch = writeBatch(db);
+      const nextHoldingsMap = new Map(holdings.map((h) => [h.id, h]));
+      let appliedCount = 0;
+
+      for (const op of operations) {
+        if (op.operation === 'UPDATE' && op.holdingId && nextHoldingsMap.has(op.holdingId)) {
+          const existing = nextHoldingsMap.get(op.holdingId)!;
+          const sanitized = sanitizeHoldingInput({
+            name: op.name ?? existing.name,
+            symbol: op.symbol ?? existing.symbol,
+            assetClass: op.assetClass ?? existing.assetClass,
+            geography: op.geography ?? existing.geography,
+            currency: op.currency ?? existing.currency,
+            exchange: op.exchange ?? existing.exchange,
+            quantity: op.quantity !== undefined ? op.quantity : existing.quantity,
+            avgCost: op.avgCost !== undefined ? op.avgCost : existing.avgCost,
+            currentPrice: op.currentPrice !== undefined ? op.currentPrice : existing.currentPrice,
+            previousClose:
+              op.previousClose !== undefined ? op.previousClose : existing.previousClose,
+            couponRate: op.couponRate !== undefined ? op.couponRate : existing.couponRate,
+            sipAmount: op.sipAmount !== undefined ? op.sipAmount : (existing.sipAmount ?? 0),
+            sipDay: op.sipDay !== undefined ? op.sipDay : (existing.sipDay ?? 0),
+            ownerRelation: op.ownerRelation ?? existing.ownerRelation ?? 'Self',
+            holderName: op.holderName !== undefined ? op.holderName : (existing.holderName ?? ''),
+            maturityDate: op.maturityDate !== undefined ? op.maturityDate : existing.maturityDate,
+            source: 'MANUAL',
+            notes: op.notes !== undefined ? op.notes : existing.notes,
+            lastPriceDate: existing.lastPriceDate || today,
+          });
+          const ref = doc(db, 'users', uid, 'holdings', existing.id);
+          batch.update(ref, {
+            ...sanitized,
+            updatedAt: serverTimestamp(),
+          });
+          nextHoldingsMap.set(existing.id, { ...existing, ...sanitized });
+          appliedCount++;
+        } else if (op.operation === 'ADD' && op.name && op.symbol) {
+          const inferredGeo =
+            op.geography || (op.assetClass === 'US_EQUITY' ? 'US' : 'INDIA');
+          const inferredCurr =
+            op.currency || (inferredGeo === 'US' ? 'USD' : 'INR');
+          const price = op.currentPrice ?? op.avgCost ?? 0;
+          const sanitized = sanitizeHoldingInput({
+            name: op.name,
+            symbol: op.symbol,
+            assetClass: op.assetClass || (inferredGeo === 'US' ? 'US_EQUITY' : 'IN_EQUITY'),
+            geography: inferredGeo,
+            currency: inferredCurr,
+            exchange: op.exchange || (inferredGeo === 'US' ? 'NASDAQ' : 'NSE'),
+            quantity: op.quantity ?? 1,
+            avgCost: op.avgCost ?? price,
+            currentPrice: price,
+            previousClose: op.previousClose ?? price,
+            couponRate: op.couponRate ?? 0,
+            sipAmount: op.sipAmount ?? 0,
+            sipDay: op.sipDay ?? 0,
+            ownerRelation: op.ownerRelation || 'Self',
+            holderName: op.holderName || '',
+            maturityDate: op.maturityDate || '',
+            source: 'MANUAL',
+            notes: op.notes || 'Added via Gemini Chat LLM',
+            lastPriceDate: today,
+          });
+          const newRef = doc(collection(db, 'users', uid, 'holdings'));
+          batch.set(newRef, {
+            uid,
+            ...sanitized,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          nextHoldingsMap.set(newRef.id, { id: newRef.id, uid, ...sanitized });
+          appliedCount++;
+        } else if (op.operation === 'DELETE' && op.holdingId && nextHoldingsMap.has(op.holdingId)) {
+          const ref = doc(db, 'users', uid, 'holdings', op.holdingId);
+          batch.delete(ref);
+          nextHoldingsMap.delete(op.holdingId);
+          appliedCount++;
+        }
+      }
+
+      const msgRef = doc(db, 'users', uid, 'advisorMessages', messageId);
+      batch.update(msgRef, { recordCorrectionsApplied: true });
+
+      try {
+        await batch.commit();
+      } catch (fsErr) {
+        handleFirestoreError(fsErr, OperationType.WRITE, `users/${uid}/holdings`);
+      }
+
+      await upsertTodaySnapshot(Array.from(nextHoldingsMap.values()), usdToInr);
+      if (appliedCount > 0) {
+        setSyncMessage(
+          `Applied ${appliedCount} record ${appliedCount === 1 ? 'change' : 'changes'} from Gemini Chat LLM.`,
+        );
+      }
+    },
+    [user, holdings, usdToInr, upsertTodaySnapshot],
+  );
+
+  const clearAdvisorChat = useCallback(async () => {
+    if (!user || advisorMessages.length === 0) return;
+    const uid = user.uid;
+    const batch = writeBatch(db);
+    for (const m of advisorMessages) {
+      batch.delete(doc(db, 'users', uid, 'advisorMessages', m.id));
+    }
+    try {
+      await batch.commit();
+      setChatPatches({});
+      setChatHoldingOps({});
+      setChatError(null);
+    } catch (fsErr) {
+      handleFirestoreError(fsErr, OperationType.DELETE, `users/${uid}/advisorMessages`);
+    }
+  }, [user, advisorMessages]);
+
+  const loadSamplePortfolio = useCallback(async () => {
+    if (!user || holdings.length > 0) return;
+    const uid = user.uid;
+    const today = getTodayDateStr();
+
+    const samples: HoldingInput[] = [
+      {
+        name: 'Reliance Industries Ltd',
+        symbol: 'RELIANCE',
+        assetClass: 'IN_EQUITY',
+        geography: 'INDIA',
+        currency: 'INR',
+        exchange: 'NSE',
+        quantity: 85,
+        avgCost: 1245,
+        currentPrice: 1318.4,
+        previousClose: 1304.1,
+        couponRate: 0.4,
+        maturityDate: '',
+        source: 'MANUAL',
+        notes: 'Core Indian energy & retail equity holding',
+        lastPriceDate: today,
+      },
+      {
+        name: 'HDFC Bank Ltd',
+        symbol: 'HDFCBANK',
+        assetClass: 'IN_EQUITY',
+        geography: 'INDIA',
+        currency: 'INR',
+        exchange: 'NSE',
+        quantity: 120,
+        avgCost: 1580,
+        currentPrice: 1742.5,
+        previousClose: 1731.0,
+        couponRate: 1.1,
+        maturityDate: '',
+        source: 'MANUAL',
+        notes: 'Private banking core position',
+        lastPriceDate: today,
+      },
+      {
+        name: 'Vanguard S&P 500 ETF',
+        symbol: 'VOO',
+        assetClass: 'US_EQUITY',
+        geography: 'US',
+        currency: 'USD',
+        exchange: 'NYSE ARCA',
+        quantity: 14,
+        avgCost: 465,
+        currentPrice: 548.2,
+        previousClose: 545.6,
+        couponRate: 1.3,
+        sipAmount: 500,
+        sipDay: 5,
+        maturityDate: '',
+        source: 'MANUAL',
+        notes: 'Core US large-cap index exposure',
+        lastPriceDate: today,
+      },
+      {
+        name: 'NVIDIA Corporation',
+        symbol: 'NVDA',
+        assetClass: 'US_EQUITY',
+        geography: 'US',
+        currency: 'USD',
+        exchange: 'NASDAQ',
+        quantity: 28,
+        avgCost: 98.5,
+        currentPrice: 136.4,
+        previousClose: 134.1,
+        couponRate: 0.03,
+        maturityDate: '',
+        source: 'MANUAL',
+        notes: 'US semiconductor growth sleeve',
+        lastPriceDate: today,
+      },
+      {
+        name: 'NPS Tier I (Scheme E/C/G)',
+        symbol: 'NPS-T1',
+        assetClass: 'NPS',
+        geography: 'INDIA',
+        currency: 'INR',
+        exchange: 'PFRDA / HDFC PFM',
+        quantity: 1,
+        avgCost: 620000,
+        currentPrice: 748500,
+        previousClose: 747950,
+        couponRate: 10.5,
+        sipAmount: 15000,
+        sipDay: 10,
+        maturityDate: '',
+        source: 'MANUAL',
+        notes: '75% Equity / 15% Corp Bond / 10% G-Sec',
+        lastPriceDate: today,
+      },
+      {
+        name: 'EPF Provident Fund',
+        symbol: 'EPF-UAN',
+        assetClass: 'EPF',
+        geography: 'INDIA',
+        currency: 'INR',
+        exchange: 'EPFO',
+        quantity: 1,
+        avgCost: 940000,
+        currentPrice: 1125000,
+        previousClose: 1124745,
+        couponRate: 8.25,
+        sipAmount: 24000,
+        sipDay: 1,
+        maturityDate: '',
+        source: 'MANUAL',
+        notes: 'Annualized 8.25% EPFO interest accrual',
+        lastPriceDate: today,
+      },
+      {
+        name: 'Sovereign Gold Bond 2029',
+        symbol: 'SGBFEB29',
+        assetClass: 'BOND',
+        geography: 'INDIA',
+        currency: 'INR',
+        exchange: 'RBI / NSE',
+        quantity: 30,
+        avgCost: 5450,
+        currentPrice: 7680,
+        previousClose: 7645,
+        couponRate: 2.5,
+        maturityDate: '2029-02-28',
+        source: 'MANUAL',
+        notes: '2.5% semi-annual sovereign gold coupon',
+        lastPriceDate: today,
+      },
+      {
+        name: 'Embassy Office Parks REIT',
+        symbol: 'EMBASSY',
+        assetClass: 'REIT',
+        geography: 'INDIA',
+        currency: 'INR',
+        exchange: 'NSE',
+        quantity: 450,
+        avgCost: 342,
+        currentPrice: 374.5,
+        previousClose: 372.8,
+        couponRate: 6.1,
+        maturityDate: '',
+        source: 'MANUAL',
+        notes: 'Grade-A commercial office REIT distribution',
+        lastPriceDate: today,
+      },
+      {
+        name: 'IndiGrid Infrastructure Trust',
+        symbol: 'INDIGRID',
+        assetClass: 'INVIT',
+        geography: 'INDIA',
+        currency: 'INR',
+        exchange: 'NSE',
+        quantity: 900,
+        avgCost: 134,
+        currentPrice: 143.2,
+        previousClose: 142.6,
+        couponRate: 9.8,
+        maturityDate: '',
+        source: 'MANUAL',
+        notes: 'Power transmission & solar InvIT quarterly payout',
+        lastPriceDate: today,
+      },
+    ];
+
+    const batch = writeBatch(db);
+    const createdList: Holding[] = [];
+
+    for (const s of samples) {
+      const sanitized = sanitizeHoldingInput(s);
+      const ref = doc(collection(db, 'users', uid, 'holdings'));
+      batch.set(ref, {
+        uid,
+        ...sanitized,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      createdList.push({ id: ref.id, uid, ...sanitized });
+    }
+
+    try {
+      await batch.commit();
+      await upsertTodaySnapshot(createdList, usdToInr);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${uid}/holdings`);
+    }
+  }, [user, holdings.length, usdToInr, upsertTodaySnapshot]);
+
+  return {
+    user,
+    authReady,
+    settings,
+    holdings,
+    snapshots,
+    statementImports,
+    recommendations,
+    advisorMessages: enrichedAdvisorMessages,
+    metrics,
+    baseCurrency,
+    usdToInr,
+    dataLoading,
+    isSyncingDaily,
+    syncMessage,
+    syncError,
+    isGeneratingInsights,
+    isChatResponding,
+    chatError,
+    signInWithGoogle,
+    signOutUser,
+    updatePreferences,
+    updateLifeProfile,
+    addHolding,
+    updateHolding,
+    deleteHolding,
+    recordSipInstallment,
+    updateHoldingRelation,
+    runDailyUpdate,
+    applyStatementItems,
+    generateMarketRecommendations,
+    sendAdvisorMessage,
+    applyChatProfileUpdate,
+    applyChatRecordCorrections,
+    clearAdvisorChat,
+    loadSamplePortfolio,
+  };
+}
