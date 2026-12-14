@@ -6,6 +6,7 @@ import {
   FileUp,
   LogOut,
   MessageSquare,
+  Printer,
   RefreshCw,
 } from 'lucide-react';
 import { AdvisorChatView } from './components/AdvisorChatView';
@@ -13,6 +14,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { HoldingModal } from './components/HoldingModal';
 import { HoldingsTable } from './components/HoldingsTable';
 import { PortfolioCharts } from './components/PortfolioCharts';
+import { PortfolioPrintModal } from './components/PortfolioPrintModal';
 import { RecommendationsView } from './components/RecommendationsView';
 import { StatementImportView } from './components/StatementImportView';
 import { TopBar, type NavTab } from './components/TopBar';
@@ -65,6 +67,7 @@ function PortfolioWorkspace() {
 
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [modalOpen, setModalOpen] = useState(false);
+  const [printModalOpen, setPrintModalOpen] = useState(false);
   const [editingHolding, setEditingHolding] = useState<Holding | null>(null);
 
   const handleOpenAdd = () => {
@@ -202,7 +205,8 @@ function PortfolioWorkspace() {
   const isTotalPositive = displayPnl >= 0;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <>
+      <div className={`min-h-screen bg-slate-50 flex flex-col ${printModalOpen ? 'no-print' : ''}`}>
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -297,6 +301,16 @@ function PortfolioWorkspace() {
             >
               <MessageSquare className="w-3.5 h-3.5 text-teal-700" />
               <span>Gemini Chat</span>
+            </button>
+
+            {/* Print / Save Portfolio PDF Button */}
+            <button
+              type="button"
+              onClick={() => setPrintModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5 text-slate-600" />
+              <span>Print PDF</span>
             </button>
 
             <button
@@ -544,7 +558,23 @@ function PortfolioWorkspace() {
         onClose={() => setModalOpen(false)}
         onSave={handleSaveHolding}
       />
-    </div>
+      </div>
+
+      <PortfolioPrintModal
+        isOpen={printModalOpen}
+        onClose={() => setPrintModalOpen(false)}
+        investorName={user.displayName || ''}
+        investorEmail={user.email || ''}
+        holdings={holdings}
+        metrics={metrics}
+        baseCurrency={baseCurrency}
+        usdToInr={usdToInr}
+        lastDailySyncDate={settings?.lastDailySyncDate || ''}
+        lifeProfile={settings?.lifeProfile}
+        latestRecommendation={recommendations[0] ?? null}
+        statementImports={statementImports}
+      />
+    </>
   );
 }
 
