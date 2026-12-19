@@ -1,0 +1,42 @@
+name: Build Windows Executable
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Bundle server
+        shell: pwsh
+        run: |
+          if (Test-Path build-electron) { Remove-Item -Recurse -Force build-electron }
+          New-Item -ItemType Directory -Force build-electron | Out-Null
+          npx esbuild server.ts --bundle --platform=node --format=esm --external:vite --banner:js="import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" --outfile=build-electron/server.mjs
+          Copy-Item -Recurse dist build-electron/dist
+
+      - name: Install Electron packager
+        run: npm install --no-save electron electron-builder
+
+      - name: Build Windows executables
+        run: npx electron-builder --win --x64 --config electron-builder.json
+
+      - name: Upload Windows .exe artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArthaLedger-Windows-Exe
+          path: release/*.exe
