@@ -173,6 +173,7 @@ export interface PortfolioMetrics {
   realAssetsValueInr: number;
   weightedYieldPct: number;
   totalMonthlySipInr: number;
+  totalDividendInr: number;
   relationBreakdown: Array<{
     relation: OwnerRelation;
     valueInr: number;
@@ -195,6 +196,7 @@ export function computePortfolioMetrics(holdings: Holding[], usdToInr: number): 
   let realAssetsValueInr = 0;
   let annualYieldInr = 0;
   let totalMonthlySipInr = 0;
+  let totalDividendInr = 0;
   const relationMap = new Map<OwnerRelation, { valueInr: number; sipInr: number; count: number }>();
 
   for (const h of holdings) {
@@ -207,10 +209,14 @@ export function computePortfolioMetrics(holdings: Holding[], usdToInr: number): 
     const sipInr = (h.sipAmount ?? 0) > 0
       ? convertCurrency(h.sipAmount ?? 0, h.currency, 'INR', rate)
       : 0;
+    const dividendInr = (h.dividendValue ?? 0) > 0
+      ? convertCurrency(h.dividendValue ?? 0, h.currency, 'INR', rate)
+      : 0;
 
     totalValueInr += valueInr;
     totalCostInr += costInr;
     dayChangeInr += valueInr - prevInr;
+    totalDividendInr += dividendInr;
 
     if (h.geography === 'INDIA') indiaValueInr += valueInr;
     else if (h.geography === 'US') usValueInr += valueInr;
@@ -267,6 +273,7 @@ export function computePortfolioMetrics(holdings: Holding[], usdToInr: number): 
     realAssetsValueInr,
     weightedYieldPct,
     totalMonthlySipInr,
+    totalDividendInr,
     relationBreakdown,
   };
 }

@@ -191,6 +191,8 @@ service cloud.firestore {
         && (!('ownerRelation' in data) || data.ownerRelation in ['Self', 'Spouse', 'Son', 'Daughter', 'Parent', 'HUF', 'Joint', 'Other'])
         && (!('holderName' in data) || isOptionalString(data.holderName, 80))
         && isOptionalString(data.maturityDate, 20)
+        && (!('dividendCutoffDate' in data) || isOptionalString(data.dividendCutoffDate, 20))
+        && (!('dividendValue' in data) || ((data.dividendValue is int || data.dividendValue is float) && data.dividendValue >= 0))
         && data.source in ['MANUAL', 'STATEMENT', 'DAILY_SYNC']
         && isOptionalString(data.notes, 400)
         && isValidDateStr(data.lastPriceDate)
@@ -307,8 +309,8 @@ service cloud.firestore {
 
         allow create: if isOwner(userId)
           && isValidId(holdingId)
-          && incoming().keys().hasAll(['uid', 'name', 'symbol', 'assetClass', 'geography', 'currency', 'exchange', 'quantity', 'avgCost', 'currentPrice', 'previousClose', 'couponRate', 'sipAmount', 'sipDay', 'ownerRelation', 'holderName', 'maturityDate', 'source', 'notes', 'lastPriceDate', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['uid', 'name', 'symbol', 'assetClass', 'geography', 'currency', 'exchange', 'quantity', 'avgCost', 'currentPrice', 'previousClose', 'couponRate', 'sipAmount', 'sipDay', 'ownerRelation', 'holderName', 'maturityDate', 'source', 'notes', 'lastPriceDate', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasAll(['uid', 'name', 'symbol', 'assetClass', 'geography', 'currency', 'exchange', 'quantity', 'avgCost', 'currentPrice', 'previousClose', 'couponRate', 'sipAmount', 'sipDay', 'ownerRelation', 'holderName', 'maturityDate', 'dividendCutoffDate', 'dividendValue', 'source', 'notes', 'lastPriceDate', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'name', 'symbol', 'assetClass', 'geography', 'currency', 'exchange', 'quantity', 'avgCost', 'currentPrice', 'previousClose', 'couponRate', 'sipAmount', 'sipDay', 'ownerRelation', 'holderName', 'maturityDate', 'dividendCutoffDate', 'dividendValue', 'source', 'notes', 'lastPriceDate', 'createdAt', 'updatedAt'])
           && isValidHolding(incoming())
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -323,13 +325,13 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             // Action: Manual Holding Edit
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'symbol', 'assetClass', 'geography', 'currency', 'exchange', 'quantity', 'avgCost', 'currentPrice', 'previousClose', 'couponRate', 'sipAmount', 'sipDay', 'ownerRelation', 'holderName', 'maturityDate', 'source', 'notes', 'lastPriceDate', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'symbol', 'assetClass', 'geography', 'currency', 'exchange', 'quantity', 'avgCost', 'currentPrice', 'previousClose', 'couponRate', 'sipAmount', 'sipDay', 'ownerRelation', 'holderName', 'maturityDate', 'dividendCutoffDate', 'dividendValue', 'source', 'notes', 'lastPriceDate', 'updatedAt'])
             ||
             // Action: Daily Price Sync
             incoming().diff(existing()).affectedKeys().hasOnly(['currentPrice', 'previousClose', 'lastPriceDate', 'source', 'updatedAt'])
             ||
             // Action: Statement Auto-Update
-            incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'avgCost', 'currentPrice', 'previousClose', 'couponRate', 'sipAmount', 'sipDay', 'ownerRelation', 'holderName', 'source', 'lastPriceDate', 'notes', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'avgCost', 'currentPrice', 'previousClose', 'couponRate', 'sipAmount', 'sipDay', 'dividendCutoffDate', 'dividendValue', 'ownerRelation', 'holderName', 'source', 'lastPriceDate', 'notes', 'updatedAt'])
             ||
             // Action: Log SIP Installment
             incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'avgCost', 'sipAmount', 'sipDay', 'source', 'lastPriceDate', 'updatedAt'])

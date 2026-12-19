@@ -90,6 +90,8 @@ export interface Holding {
   ownerRelation?: OwnerRelation;
   holderName?: string;
   maturityDate: string;
+  dividendCutoffDate?: string;
+  dividendValue?: number;
   source: HoldingSource;
   notes: string;
   lastPriceDate: string;
@@ -114,6 +116,8 @@ export interface HoldingInput {
   ownerRelation?: OwnerRelation;
   holderName?: string;
   maturityDate: string;
+  dividendCutoffDate?: string;
+  dividendValue?: number;
   source: HoldingSource;
   notes: string;
   lastPriceDate: string;
@@ -169,6 +173,8 @@ export interface ParsedStatementItem {
   ownerRelation?: OwnerRelation;
   holderName?: string;
   maturityDate: string;
+  dividendCutoffDate?: string;
+  dividendValue?: number;
   notes: string;
   selected: boolean;
 }
@@ -184,6 +190,7 @@ export interface DailyPriceUpdateItem {
   symbol: string;
   newPrice: number;
   previousClose: number;
+  priceDate?: string;
   method: 'MARKET_QUOTE' | 'DAILY_ACCRUAL' | 'UNCHANGED';
   note: string;
 }
@@ -257,6 +264,8 @@ export interface ChatHoldingOperation {
   ownerRelation?: OwnerRelation;
   holderName?: string;
   maturityDate?: string;
+  dividendCutoffDate?: string;
+  dividendValue?: number;
   notes?: string;
 }
 
@@ -283,3 +292,42 @@ export interface AdvisorChatResponse {
   suggestedRecordSummary: string;
   suggestedHoldingOperations: ChatHoldingOperation[];
 }
+
+export interface HoldingDividendAnnouncement {
+  title: string;
+  cutoffOrExDate: string;
+  amountOrRate: string;
+  status: string;
+  summary: string;
+  sourceName: string;
+  sourceUrl?: string;
+}
+
+export interface HoldingNewsItem {
+  title: string;
+  publishedDate: string;
+  sourceName: string;
+  sourceUrl: string;
+  summary: string;
+  category: string;
+}
+
+export interface HoldingUpdatesResponse {
+  holdingId: string;
+  symbol: string;
+  name: string;
+  fetchedAt: string;
+  dividendAnnouncements: HoldingDividendAnnouncement[];
+  topNews: HoldingNewsItem[];
+  sources: GroundingSource[];
+}
+
+export interface HoldingPulseStatus {
+  holdingId: string;
+  hasDividendAlert: boolean;
+  hasNewsAlert: boolean;
+  headlineCount: number;
+  latestHeadline?: string;
+  latestDate?: string;
+}
+

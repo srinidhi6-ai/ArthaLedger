@@ -2,12 +2,14 @@ import React, { useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
+  BarChart3,
   Compass,
+  FileDown,
   FileUp,
   LogOut,
   MessageSquare,
-  Printer,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import { AdvisorChatView } from './components/AdvisorChatView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -68,6 +70,7 @@ function PortfolioWorkspace() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [modalOpen, setModalOpen] = useState(false);
   const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [showChartsPanel, setShowChartsPanel] = useState(false);
   const [editingHolding, setEditingHolding] = useState<Holding | null>(null);
 
   const handleOpenAdd = () => {
@@ -303,14 +306,14 @@ function PortfolioWorkspace() {
               <span>Gemini Chat</span>
             </button>
 
-            {/* Print / Save Portfolio PDF Button */}
+            {/* Export Full Investment Report Button */}
             <button
               type="button"
               onClick={() => setPrintModalOpen(true)}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Printer className="w-3.5 h-3.5 text-slate-600" />
-              <span>Print PDF</span>
+              <FileDown className="w-3.5 h-3.5 text-teal-700" />
+              <span>Export Report</span>
             </button>
 
             <button
@@ -392,6 +395,9 @@ function PortfolioWorkspace() {
             </div>
             <div className="font-mono tabular-nums text-xs text-slate-500 mt-1">
               {holdings.length} holdings · {metrics.weightedYieldPct.toFixed(2)}% p.a. yield
+              {metrics.totalDividendInr > 0
+                ? ` · ${formatMoney(metrics.totalDividendInr / divisor, baseCurrency, true)} div`
+                : ''}
             </div>
           </div>
         </section>
@@ -479,12 +485,52 @@ function PortfolioWorkspace() {
           <>
             {activeTab === 'overview' && (
               <div className="space-y-6">
-                <PortfolioCharts
-                  snapshots={snapshots}
-                  metrics={metrics}
-                  baseCurrency={baseCurrency}
-                  usdToInr={usdToInr}
-                />
+                {showChartsPanel ? (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-center gap-2 text-xs font-medium text-slate-600">
+                        <BarChart3 className="w-4 h-4 text-teal-700 shrink-0" />
+                        <span>Daily Valuation Graph &amp; Asset Mix</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowChartsPanel(false)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Close</span>
+                      </button>
+                    </div>
+                    <PortfolioCharts
+                      snapshots={snapshots}
+                      metrics={metrics}
+                      baseCurrency={baseCurrency}
+                      usdToInr={usdToInr}
+                    />
+                  </div>
+                ) : (
+                  <div className="bg-white border border-slate-200 rounded-xl px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 text-xs text-slate-600">
+                      <BarChart3 className="w-4 h-4 text-teal-700 shrink-0" />
+                      <span className="font-medium text-slate-800">
+                        Daily Valuation Graph &amp; Asset Mix
+                      </span>
+                      <span aria-hidden="true" className="text-slate-300">
+                        ·
+                      </span>
+                      <span>Hidden until opened</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowChartsPanel(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <BarChart3 className="w-3.5 h-3.5" />
+                      <span>Show Graph &amp; Asset Mix</span>
+                    </button>
+                  </div>
+                )}
+
                 <HoldingsTable
                   holdings={holdings}
                   baseCurrency={baseCurrency}
@@ -566,6 +612,7 @@ function PortfolioWorkspace() {
         investorName={user.displayName || ''}
         investorEmail={user.email || ''}
         holdings={holdings}
+        snapshots={snapshots}
         metrics={metrics}
         baseCurrency={baseCurrency}
         usdToInr={usdToInr}

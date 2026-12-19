@@ -141,6 +141,13 @@
           "type": "string",
           "maxLength": 20
         },
+        "dividendCutoffDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "dividendValue": {
+          "type": "number"
+        },
         "source": {
           "type": "string",
           "enum": ["MANUAL", "STATEMENT", "DAILY_SYNC"]

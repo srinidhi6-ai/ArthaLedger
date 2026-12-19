@@ -51,6 +51,8 @@ export const HoldingModal: React.FC<HoldingModalProps> = ({
   const [ownerRelation, setOwnerRelation] = useState<OwnerRelation>('Self');
   const [holderName, setHolderName] = useState('');
   const [maturityDate, setMaturityDate] = useState('');
+  const [dividendCutoffDate, setDividendCutoffDate] = useState('');
+  const [dividendValue, setDividendValue] = useState('0');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +75,8 @@ export const HoldingModal: React.FC<HoldingModalProps> = ({
       setOwnerRelation(editingHolding.ownerRelation || 'Self');
       setHolderName(editingHolding.holderName || '');
       setMaturityDate(editingHolding.maturityDate);
+      setDividendCutoffDate(editingHolding.dividendCutoffDate || '');
+      setDividendValue(String(editingHolding.dividendValue ?? 0));
       setNotes(editingHolding.notes);
     } else {
       setName('');
@@ -90,6 +94,8 @@ export const HoldingModal: React.FC<HoldingModalProps> = ({
       setOwnerRelation('Self');
       setHolderName('');
       setMaturityDate('');
+      setDividendCutoffDate('');
+      setDividendValue('0');
       setNotes('');
     }
     setError(null);
@@ -128,6 +134,7 @@ export const HoldingModal: React.FC<HoldingModalProps> = ({
     const couponNum = Number(couponRate || 0);
     const sipNum = Number(sipAmount || 0);
     const sipDayNum = Number(sipDay || 0);
+    const divValNum = Number(dividendValue || 0);
 
     if (!Number.isFinite(qtyNum) || qtyNum < 0) {
       setError('Quantity must be a valid non-negative number.');
@@ -139,6 +146,10 @@ export const HoldingModal: React.FC<HoldingModalProps> = ({
     }
     if (!Number.isFinite(sipNum) || sipNum < 0) {
       setError('Monthly SIP amount must be a valid non-negative number.');
+      return;
+    }
+    if (!Number.isFinite(divValNum) || divValNum < 0) {
+      setError('Dividend value must be a valid non-negative number.');
       return;
     }
 
@@ -163,6 +174,8 @@ export const HoldingModal: React.FC<HoldingModalProps> = ({
           ownerRelation,
           holderName: holderName.trim(),
           maturityDate: maturityDate.trim(),
+          dividendCutoffDate: dividendCutoffDate.trim(),
+          dividendValue: Number.isFinite(divValNum) ? Math.max(0, divValNum) : 0,
           source: 'MANUAL',
           notes: notes.trim(),
           lastPriceDate: today,
@@ -261,9 +274,11 @@ export const HoldingModal: React.FC<HoldingModalProps> = ({
                 placeholder={
                   assetClass === 'EPF'
                     ? 'EPF Provident Fund'
-                    : assetClass === 'REIT'
-                      ? 'Embassy Office Parks REIT'
-                      : 'e.g., Reliance Industries / Apple Inc.'
+                    : assetClass === 'NPS'
+                      ? 'HDFC Pension Fund Scheme E - Tier I'
+                      : assetClass === 'REIT'
+                        ? 'Embassy Office Parks REIT'
+                        : 'e.g., Reliance Industries / Apple Inc.'
                 }
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-teal-700"
               />
@@ -279,7 +294,13 @@ export const HoldingModal: React.FC<HoldingModalProps> = ({
                 maxLength={40}
                 value={symbol}
                 onChange={(e) => setSymbol(e.target.value)}
-                placeholder={isCorpusAccount ? 'EPF-UAN / NPS-T1' : 'RELIANCE / AAPL'}
+                placeholder={
+                  assetClass === 'EPF'
+                    ? 'EPF-UAN'
+                    : assetClass === 'NPS'
+                      ? 'SM008001 / NPS-T1'
+                      : 'RELIANCE / AAPL'
+                }
                 className="w-full px-3 py-2 text-sm font-mono uppercase border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-teal-700"
               />
             </div>
@@ -422,6 +443,36 @@ export const HoldingModal: React.FC<HoldingModalProps> = ({
                 onChange={(e) => setMaturityDate(e.target.value)}
                 placeholder="YYYY-MM-DD"
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-teal-700"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Dividend Cutoff Date (Optional)
+              </label>
+              <input
+                type="date"
+                maxLength={20}
+                value={dividendCutoffDate}
+                onChange={(e) => setDividendCutoffDate(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-teal-700"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Dividend Value ({currency}, Optional)
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={dividendValue}
+                onChange={(e) => setDividendValue(e.target.value)}
+                placeholder="0.00"
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-teal-700"
               />
             </div>
           </div>

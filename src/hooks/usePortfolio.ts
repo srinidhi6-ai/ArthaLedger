@@ -81,6 +81,11 @@ function sanitizeHoldingInput(input: HoldingInput) {
     ownerRelation: input.ownerRelation || 'Self',
     holderName: (input.holderName || '').trim().slice(0, 80),
     maturityDate: (input.maturityDate || '').trim().slice(0, 20),
+    dividendCutoffDate: (input.dividendCutoffDate || '').trim().slice(0, 20),
+    dividendValue: Math.max(
+      0,
+      Number.isFinite(input.dividendValue) ? Number(input.dividendValue) : 0,
+    ),
     source: input.source || 'MANUAL',
     notes: (input.notes || '').trim().slice(0, 400),
     lastPriceDate: /^\d{4}-\d{2}-\d{2}$/.test(input.lastPriceDate) ? input.lastPriceDate : today,
@@ -575,20 +580,27 @@ export function usePortfolio() {
 
           const newPrice = upd.newPrice >= 0 ? Number(upd.newPrice) : h.currentPrice;
           const prevClose = upd.previousClose >= 0 ? Number(upd.previousClose) : h.currentPrice;
+          const resolvedPriceDate =
+            upd.priceDate && /^\d{4}-\d{2}-\d{2}$/.test(upd.priceDate)
+              ? upd.priceDate
+              : upd.method === 'UNCHANGED'
+                ? h.lastPriceDate || today
+                : today;
+          const nextSource = upd.method === 'UNCHANGED' ? h.source : ('DAILY_SYNC' as const);
           const ref = doc(db, 'users', uid, 'holdings', h.id);
           batch.update(ref, {
             currentPrice: newPrice,
             previousClose: prevClose,
-            lastPriceDate: today,
-            source: 'DAILY_SYNC',
+            lastPriceDate: resolvedPriceDate,
+            source: nextSource,
             updatedAt: serverTimestamp(),
           });
           return {
             ...h,
             currentPrice: newPrice,
             previousClose: prevClose,
-            lastPriceDate: today,
-            source: 'DAILY_SYNC',
+            lastPriceDate: resolvedPriceDate,
+            source: nextSource,
           };
         });
 
@@ -609,8 +621,21 @@ export function usePortfolio() {
 
         const quotedCount = data.updates.filter((u) => u.method === 'MARKET_QUOTE').length;
         const accruedCount = data.updates.filter((u) => u.method === 'DAILY_ACCRUAL').length;
+        const unresolvedSymbols = data.updates
+          .filter(
+            (u) =>
+              u.method === 'UNCHANGED' &&
+              /unavailable/i.test(u.note || ''),
+          )
+          .map((u) => u.symbol);
+
+        const unresolvedSuffix =
+          unresolvedSymbols.length > 0
+            ? ` · Quote unavailable for: ${unresolvedSymbols.join(', ')}`
+            : '';
+
         setSyncMessage(
-          `Synced ${today}: ${quotedCount} live quotes, ${accruedCount} yield accruals, USD/INR ₹${nextRate.toFixed(2)}`,
+          `Synced ${today}: ${quotedCount} live quotes, ${accruedCount} yield accruals, USD/INR ₹${nextRate.toFixed(2)}${unresolvedSuffix}`,
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to complete daily price update.';
@@ -667,6 +692,8 @@ export function usePortfolio() {
           ownerRelation: item.ownerRelation || 'Self',
           holderName: item.holderName || '',
           maturityDate: item.maturityDate,
+          dividendCutoffDate: item.dividendCutoffDate || '',
+          dividendValue: item.dividendValue ?? 0,
           source: 'STATEMENT',
           notes: item.notes,
           lastPriceDate: today,
@@ -678,6 +705,12 @@ export function usePortfolio() {
             sanitized.sipAmount > 0 ? sanitized.sipAmount : Math.max(0, existing.sipAmount ?? 0);
           const preservedSipDay =
             sanitized.sipDay > 0 ? sanitized.sipDay : Math.max(0, existing.sipDay ?? 0);
+          const preservedDivCutoff =
+            sanitized.dividendCutoffDate || existing.dividendCutoffDate || '';
+          const preservedDivValue =
+            sanitized.dividendValue > 0
+              ? sanitized.dividendValue
+              : Math.max(0, existing.dividendValue ?? 0);
           const preservedRelation =
             item.ownerRelation && item.ownerRelation !== 'Self'
               ? item.ownerRelation
@@ -693,6 +726,8 @@ export function usePortfolio() {
             couponRate: sanitized.couponRate,
             sipAmount: preservedSip,
             sipDay: preservedSipDay,
+            dividendCutoffDate: preservedDivCutoff,
+            dividendValue: preservedDivValue,
             ownerRelation: preservedRelation,
             holderName: preservedHolderName,
             source: 'STATEMENT',
@@ -709,6 +744,8 @@ export function usePortfolio() {
             couponRate: sanitized.couponRate,
             sipAmount: preservedSip,
             sipDay: preservedSipDay,
+            dividendCutoffDate: preservedDivCutoff,
+            dividendValue: preservedDivValue,
             ownerRelation: preservedRelation,
             holderName: preservedHolderName,
             source: 'STATEMENT',
@@ -793,6 +830,8 @@ export function usePortfolio() {
                 ownerRelation: h.ownerRelation || 'Self',
                 holderName: h.holderName || '',
                 maturityDate: h.maturityDate || '',
+                dividendCutoffDate: h.dividendCutoffDate || '',
+                dividendValue: h.dividendValue ?? 0,
                 notes: h.notes || '',
               };
             }),
@@ -944,6 +983,8 @@ export function usePortfolio() {
                 ownerRelation: h.ownerRelation || 'Self',
                 holderName: h.holderName || '',
                 maturityDate: h.maturityDate || '',
+                dividendCutoffDate: h.dividendCutoffDate || '',
+                dividendValue: h.dividendValue ?? 0,
                 lastPriceDate: h.lastPriceDate || '',
                 notes: h.notes || '',
               };
@@ -1079,6 +1120,12 @@ export function usePortfolio() {
             ownerRelation: op.ownerRelation ?? existing.ownerRelation ?? 'Self',
             holderName: op.holderName !== undefined ? op.holderName : (existing.holderName ?? ''),
             maturityDate: op.maturityDate !== undefined ? op.maturityDate : existing.maturityDate,
+            dividendCutoffDate:
+              op.dividendCutoffDate !== undefined
+                ? op.dividendCutoffDate
+                : (existing.dividendCutoffDate ?? ''),
+            dividendValue:
+              op.dividendValue !== undefined ? op.dividendValue : (existing.dividendValue ?? 0),
             source: 'MANUAL',
             notes: op.notes !== undefined ? op.notes : existing.notes,
             lastPriceDate: existing.lastPriceDate || today,
@@ -1113,6 +1160,8 @@ export function usePortfolio() {
             ownerRelation: op.ownerRelation || 'Self',
             holderName: op.holderName || '',
             maturityDate: op.maturityDate || '',
+            dividendCutoffDate: op.dividendCutoffDate || '',
+            dividendValue: op.dividendValue ?? 0,
             source: 'MANUAL',
             notes: op.notes || 'Added via Gemini Chat LLM',
             lastPriceDate: today,

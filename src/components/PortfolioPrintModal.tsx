@@ -1,6 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Download, Printer, X } from 'lucide-react';
+import { Check, Download, FileJson, FileSpreadsheet, Printer, X } from 'lucide-react';
 import { exportPortfolioToPdf } from '../lib/pdfExport';
+import {
+  computeAssetClassBreakdown,
+  exportFullReportToCsv,
+  exportFullReportToJson,
+} from '../lib/reportExport';
 import {
   ASSET_CLASS_META,
   convertCurrency,
@@ -12,6 +17,7 @@ import {
 } from '../lib/portfolioUtils';
 import type {
   CurrencyCode,
+  DailySnapshot,
   Holding,
   InvestorLifeProfile,
   MarketRecommendationData,
@@ -24,6 +30,7 @@ interface PortfolioPrintModalProps {
   investorName: string;
   investorEmail: string;
   holdings: Holding[];
+  snapshots: DailySnapshot[];
   metrics: PortfolioMetrics;
   baseCurrency: CurrencyCode;
   usdToInr: number;
@@ -39,6 +46,7 @@ export const PortfolioPrintModal: React.FC<PortfolioPrintModalProps> = ({
   investorName,
   investorEmail,
   holdings,
+  snapshots,
   metrics,
   baseCurrency,
   usdToInr,
@@ -60,6 +68,7 @@ export const PortfolioPrintModal: React.FC<PortfolioPrintModalProps> = ({
   const pnlDisplay = metrics.unrealizedPnlInr / divisor;
   const dayChangeDisplay = metrics.dayChangeInr / divisor;
   const sipDisplay = metrics.totalMonthlySipInr / divisor;
+  const dividendDisplay = metrics.totalDividendInr / divisor;
   const totalInr = metrics.totalValueInr > 0 ? metrics.totalValueInr : 1;
 
   const sortedHoldings = useMemo(
@@ -72,23 +81,42 @@ export const PortfolioPrintModal: React.FC<PortfolioPrintModalProps> = ({
     [holdings, baseCurrency, usdToInr],
   );
 
+  const assetTypeBreakdown = useMemo(
+    () => computeAssetClassBreakdown(holdings, baseCurrency, usdToInr),
+    [holdings, baseCurrency, usdToInr],
+  );
+
   if (!isOpen) return null;
 
-  const handleDownloadPdf = () => {
-    const fileName = exportPortfolioToPdf({
-      investorName,
-      investorEmail,
-      holdings,
-      metrics,
-      baseCurrency,
-      usdToInr,
-      lastDailySyncDate,
-      lifeProfile,
-      latestRecommendation,
-      statementImports,
-    });
+  const exportPayload = {
+    investorName,
+    investorEmail,
+    holdings,
+    snapshots,
+    metrics,
+    baseCurrency,
+    usdToInr,
+    lastDailySyncDate,
+    lifeProfile,
+    latestRecommendation,
+    statementImports,
+  };
+
+  const notifyDownloaded = (fileName: string) => {
     setDownloadedFile(fileName);
     setTimeout(() => setDownloadedFile(null), 4000);
+  };
+
+  const handleDownloadPdf = () => {
+    notifyDownloaded(exportPortfolioToPdf(exportPayload));
+  };
+
+  const handleDownloadCsv = () => {
+    notifyDownloaded(exportFullReportToCsv(exportPayload));
+  };
+
+  const handleDownloadJson = () => {
+    notifyDownloaded(exportFullReportToJson(exportPayload));
   };
 
   const handleBrowserPrint = () => {
@@ -107,44 +135,62 @@ export const PortfolioPrintModal: React.FC<PortfolioPrintModalProps> = ({
         <div className="no-print sticky top-0 z-10 bg-white border-b border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 id="print-modal-title" className="text-base font-semibold text-slate-900">
-              Full Portfolio Print &amp; PDF Report
+              Full Investment Report &amp; Export
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Complete consolidated ledger across {holdings.length} holdings, family allocations,
-              life status, and strategy insights
+              Complete consolidated report across {holdings.length} holdings, investment-type totals,
+              family ownership, valuation history, and strategy insights
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             {downloadedFile && (
               <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 mr-1">
                 <Check className="w-3.5 h-3.5" />
-                Saved {downloadedFile}
+                Exported {downloadedFile}
               </span>
             )}
 
             <button
               type="button"
-              onClick={handleDownloadPdf}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={handleDownloadCsv}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>Download PDF File</span>
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+              <span>Export CSV (Excel)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadJson}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileJson className="w-3.5 h-3.5 text-slate-600" />
+              <span>Export JSON</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-teal-700" />
+              <span>Download PDF</span>
             </button>
 
             <button
               type="button"
               onClick={handleBrowserPrint}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print / Save as PDF</span>
+              <span>Print / Save PDF</span>
             </button>
 
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close print preview"
+              aria-label="Close export report modal"
               className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -306,6 +352,61 @@ export const PortfolioPrintModal: React.FC<PortfolioPrintModalProps> = ({
             </div>
           </section>
 
+          {/* Totals by Investment Type */}
+          {assetTypeBreakdown.length > 0 && (
+            <section className="border border-slate-200 rounded-lg overflow-hidden print-avoid-break">
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-900">
+                Totals by Investment Type
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
+                      <th className="py-2 px-4 text-left font-medium">Investment Type</th>
+                      <th className="py-2 px-3 text-right font-medium">Count</th>
+                      <th className="py-2 px-3 text-right font-medium">Invested ({baseCurrency})</th>
+                      <th className="py-2 px-3 text-right font-medium">Value ({baseCurrency})</th>
+                      <th className="py-2 px-3 text-right font-medium">Total P&amp;L</th>
+                      <th className="py-2 px-3 text-right font-medium">Monthly SIP</th>
+                      <th className="py-2 px-4 text-right font-medium">Share %</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {assetTypeBreakdown.map((row) => (
+                      <tr key={row.assetClass}>
+                        <td className="py-2 px-4 font-medium text-slate-900">{row.label}</td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600">
+                          {row.count}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                          {formatMoney(row.investedDisplay, baseCurrency)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                          {formatMoney(row.valueDisplay, baseCurrency)}
+                        </td>
+                        <td
+                          className={`py-2 px-3 text-right font-mono tabular-nums ${
+                            row.pnlDisplay >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {formatSignedMoney(row.pnlDisplay, baseCurrency)} ({formatPct(row.pnlPct)})
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-teal-700">
+                          {row.monthlySipDisplay > 0
+                            ? `${formatMoney(row.monthlySipDisplay, baseCurrency)}/mo`
+                            : '-'}
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-500">
+                          {row.sharePct.toFixed(1)}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
           {/* Complete Holdings Ledger */}
           <section className="border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-900">
@@ -322,13 +423,14 @@ export const PortfolioPrintModal: React.FC<PortfolioPrintModalProps> = ({
                     <th className="py-2.5 px-3 text-right font-medium">Price</th>
                     <th className="py-2.5 px-3 text-right font-medium">Value ({baseCurrency})</th>
                     <th className="py-2.5 px-3 text-right font-medium">Unrealized P&amp;L</th>
+                    <th className="py-2.5 px-3 text-right font-medium">Dividend / Cutoff</th>
                     <th className="py-2.5 px-3 text-right font-medium">SIP / Yield</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {sortedHoldings.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-6 px-4 text-center text-slate-400">
+                      <td colSpan={9} className="py-6 px-4 text-center text-slate-400">
                         No holdings recorded yet.
                       </td>
                     </tr>
@@ -382,6 +484,18 @@ export const PortfolioPrintModal: React.FC<PortfolioPrintModalProps> = ({
                             <div>{formatSignedMoney(pnlRow, baseCurrency)}</div>
                             <div className="text-[11px]">{formatPct(pnlPctRow)}</div>
                           </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            <div>
+                              {(h.dividendValue ?? 0) > 0
+                                ? formatMoney(h.dividendValue ?? 0, h.currency)
+                                : '-'}
+                            </div>
+                            {h.dividendCutoffDate && (
+                              <div className="text-[11px] text-slate-500">
+                                {h.dividendCutoffDate}
+                              </div>
+                            )}
+                          </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
                             <div>
                               {(h.sipAmount ?? 0) > 0
@@ -399,9 +513,91 @@ export const PortfolioPrintModal: React.FC<PortfolioPrintModalProps> = ({
                     })
                   )}
                 </tbody>
+                {sortedHoldings.length > 0 && (
+                  <tfoot>
+                    <tr className="border-t-2 border-slate-200 bg-slate-50 font-semibold text-slate-900">
+                      <td className="py-2.5 px-3">Total ({holdings.length} holdings)</td>
+                      <td className="py-2.5 px-3">-</td>
+                      <td className="py-2.5 px-3 text-right">-</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {formatMoney(costDisplay, baseCurrency)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">-</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {formatMoney(netWorthPrimary, baseCurrency)}
+                      </td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-mono tabular-nums ${
+                          pnlDisplay >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
+                        {formatSignedMoney(pnlDisplay, baseCurrency)} ({formatPct(metrics.unrealizedPnlPct)})
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {dividendDisplay > 0 ? formatMoney(dividendDisplay, baseCurrency) : '-'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {sipDisplay > 0 ? `${formatMoney(sipDisplay, baseCurrency)}/mo` : '-'}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           </section>
+
+          {/* Daily Valuation History */}
+          {snapshots.length > 0 && (
+            <section className="border border-slate-200 rounded-lg overflow-hidden print-avoid-break">
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-900">
+                Daily Valuation History (Last {Math.min(15, snapshots.length)} Snapshots)
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
+                      <th className="py-2 px-4 text-left font-medium">Date</th>
+                      <th className="py-2 px-3 text-right font-medium">Total Value ({baseCurrency})</th>
+                      <th className="py-2 px-3 text-right font-medium">Total Cost ({baseCurrency})</th>
+                      <th className="py-2 px-3 text-right font-medium">Day Change ({baseCurrency})</th>
+                      <th className="py-2 px-3 text-right font-medium">USD/INR</th>
+                      <th className="py-2 px-4 text-right font-medium">Holdings</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {snapshots.slice(-15).map((s) => {
+                      const snapDiv = baseCurrency === 'INR' ? 1 : s.usdToInr > 0 ? s.usdToInr : divisor;
+                      const val = baseCurrency === 'INR' ? s.totalValueInr : s.totalValueUsd;
+                      return (
+                        <tr key={s.date}>
+                          <td className="py-2 px-4 font-mono tabular-nums text-slate-900">{s.date}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
+                            {formatMoney(val, baseCurrency)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600">
+                            {formatMoney(s.totalCostInr / snapDiv, baseCurrency)}
+                          </td>
+                          <td
+                            className={`py-2 px-3 text-right font-mono tabular-nums ${
+                              s.dayChangeInr >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {formatSignedMoney(s.dayChangeInr / snapDiv, baseCurrency)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600">
+                            ₹{s.usdToInr.toFixed(2)}
+                          </td>
+                          <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-700">
+                            {s.holdingsCount}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
           {/* Investor & Family Life Status */}
           {lifeProfile && (

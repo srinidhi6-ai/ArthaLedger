@@ -7,8 +7,10 @@ import {
   getTodayDateStr,
   type PortfolioMetrics,
 } from './portfolioUtils';
+import { computeAssetClassBreakdown } from './reportExport';
 import type {
   CurrencyCode,
+  DailySnapshot,
   Holding,
   InvestorLifeProfile,
   MarketRecommendationData,
@@ -19,6 +21,7 @@ export interface PortfolioPdfExportParams {
   investorName: string;
   investorEmail: string;
   holdings: Holding[];
+  snapshots?: DailySnapshot[];
   metrics: PortfolioMetrics;
   baseCurrency: CurrencyCode;
   usdToInr: number;
@@ -76,6 +79,7 @@ export function exportPortfolioToPdf(params: PortfolioPdfExportParams): string {
     investorName,
     investorEmail,
     holdings,
+    snapshots = [],
     metrics,
     baseCurrency,
     usdToInr,
@@ -102,6 +106,7 @@ export function exportPortfolioToPdf(params: PortfolioPdfExportParams): string {
   const pnlDisplay = metrics.unrealizedPnlInr / divisor;
   const dayChangeDisplay = metrics.dayChangeInr / divisor;
   const sipDisplay = metrics.totalMonthlySipInr / divisor;
+  const dividendDisplay = metrics.totalDividendInr / divisor;
 
   // Title Header
   doc.setFont('helvetica', 'bold');
@@ -197,8 +202,61 @@ export function exportPortfolioToPdf(params: PortfolioPdfExportParams): string {
   }
   const familyEndY = getFinalY(doc, y + 30);
 
+  // 2B. Totals by Investment Type
+  const assetTypeBreakdown = computeAssetClassBreakdown(holdings, baseCurrency, usdToInr);
+  if (assetTypeBreakdown.length > 0) {
+    y = Math.max(allocEndY, familyEndY) + 7;
+    if (y > 165) {
+      doc.addPage();
+      y = 16;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Totals by Investment Type', 14, y);
+
+    autoTable(doc, {
+      startY: y + 3,
+      head: [[
+        'Investment Type',
+        'Count',
+        `Invested (${baseCurrency})`,
+        `Current Value (${baseCurrency})`,
+        `Total P&L (${baseCurrency})`,
+        'Monthly SIP',
+        'Share %',
+      ]],
+      body: assetTypeBreakdown.map((row) => [
+        pdfSafeText(row.label),
+        String(row.count),
+        formatPdfMoney(row.investedDisplay, baseCurrency),
+        formatPdfMoney(row.valueDisplay, baseCurrency),
+        `${formatPdfSignedMoney(row.pnlDisplay, baseCurrency)} (${formatPct(row.pnlPct)})`,
+        row.monthlySipDisplay > 0 ? `${formatPdfMoney(row.monthlySipDisplay, baseCurrency)}/mo` : '-',
+        `${row.sharePct.toFixed(1)}%`,
+      ]),
+      theme: 'striped',
+      headStyles: { fillColor: [30, 41, 59], textColor: 255, fontSize: 7.8 },
+      bodyStyles: { fontSize: 7.6, textColor: [15, 23, 42] },
+      columnStyles: {
+        1: { halign: 'right' },
+        2: { halign: 'right' },
+        3: { halign: 'right' },
+        4: { halign: 'right' },
+        5: { halign: 'right' },
+        6: { halign: 'right' },
+      },
+      margin: { left: 14, right: 14 },
+    });
+  }
+  const typeEndY = getFinalY(doc, Math.max(allocEndY, familyEndY));
+
   // 3. Complete Holdings Ledger
-  y = Math.max(allocEndY, familyEndY) + 8;
+  y = typeEndY + 8;
+  if (y > 165) {
+    doc.addPage();
+    y = 16;
+  }
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(15, 23, 42);
@@ -219,6 +277,13 @@ export function exportPortfolioToPdf(params: PortfolioPdfExportParams): string {
       ? `${h.ownerRelation || 'Self'} (${h.holderName})`
       : h.ownerRelation || 'Self';
 
+    const divLabel =
+      (h.dividendValue ?? 0) > 0 || h.dividendCutoffDate
+        ? `${(h.dividendValue ?? 0) > 0 ? formatPdfMoney(h.dividendValue ?? 0, h.currency) : '-'}${
+            h.dividendCutoffDate ? `\n${h.dividendCutoffDate}` : ''
+          }`
+        : '-';
+
     return [
       pdfSafeText(`${h.name}\n${h.symbol} | ${ASSET_CLASS_META[h.assetClass]?.shortLabel || h.assetClass} | ${h.geography}`),
       pdfSafeText(ownerLabel),
@@ -228,6 +293,7 @@ export function exportPortfolioToPdf(params: PortfolioPdfExportParams): string {
       formatPdfMoney(valDisplay, baseCurrency),
       `${formatPdfSignedMoney(pnlRow, baseCurrency)}\n(${formatPct(pnlPctRow)})`,
       (h.sipAmount ?? 0) > 0 ? `${formatPdfMoney(h.sipAmount ?? 0, h.currency)}/mo` : '-',
+      divLabel,
       h.couponRate > 0 ? `${h.couponRate.toFixed(2)}%` : '-',
     ];
   });
@@ -243,25 +309,91 @@ export function exportPortfolioToPdf(params: PortfolioPdfExportParams): string {
       `Value (${baseCurrency})`,
       `Unrealized P&L (${baseCurrency})`,
       'SIP',
+      'Dividend / Cutoff',
       'Yield',
     ]],
-    body: holdingRows.length > 0 ? holdingRows : [['No holdings recorded yet.', '-', '-', '-', '-', '-', '-', '-', '-']],
+    body: holdingRows.length > 0 ? holdingRows : [['No holdings recorded yet.', '-', '-', '-', '-', '-', '-', '-', '-', '-']],
+    foot: holdingRows.length > 0
+      ? [[
+          `Total (${holdings.length} holdings)`,
+          '-',
+          '-',
+          formatPdfMoney(costDisplay, baseCurrency),
+          '-',
+          formatPdfMoney(netWorthPrimary, baseCurrency),
+          `${formatPdfSignedMoney(pnlDisplay, baseCurrency)} (${formatPct(metrics.unrealizedPnlPct)})`,
+          sipDisplay > 0 ? `${formatPdfMoney(sipDisplay, baseCurrency)}/mo` : '-',
+          dividendDisplay > 0 ? formatPdfMoney(dividendDisplay, baseCurrency) : '-',
+          `${metrics.weightedYieldPct.toFixed(2)}%`,
+        ]]
+      : undefined,
     theme: 'grid',
-    headStyles: { fillColor: [15, 118, 110], textColor: 255, fontSize: 7.8, fontStyle: 'bold' },
-    bodyStyles: { fontSize: 7.5, textColor: [15, 23, 42], cellPadding: 2.2 },
+    headStyles: { fillColor: [15, 118, 110], textColor: 255, fontSize: 7.5, fontStyle: 'bold' },
+    footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontSize: 7.3, fontStyle: 'bold' },
+    bodyStyles: { fontSize: 7.2, textColor: [15, 23, 42], cellPadding: 2.1 },
     columnStyles: {
-      0: { cellWidth: 58 },
-      1: { cellWidth: 26 },
-      2: { halign: 'right', cellWidth: 18 },
-      3: { halign: 'right', cellWidth: 27 },
-      4: { halign: 'right', cellWidth: 27 },
-      5: { halign: 'right', cellWidth: 32 },
-      6: { halign: 'right', cellWidth: 36 },
-      7: { halign: 'right', cellWidth: 27 },
-      8: { halign: 'right', cellWidth: 14 },
+      0: { cellWidth: 50 },
+      1: { cellWidth: 22 },
+      2: { halign: 'right', cellWidth: 16 },
+      3: { halign: 'right', cellWidth: 24 },
+      4: { halign: 'right', cellWidth: 24 },
+      5: { halign: 'right', cellWidth: 29 },
+      6: { halign: 'right', cellWidth: 33 },
+      7: { halign: 'right', cellWidth: 24 },
+      8: { halign: 'right', cellWidth: 30 },
+      9: { halign: 'right', cellWidth: 13 },
     },
     margin: { left: 14, right: 14 },
   });
+
+  // 3B. Recent Daily Valuation Snapshots
+  if (snapshots.length > 0) {
+    y = getFinalY(doc, y + 20) + 8;
+    if (y > 175) {
+      doc.addPage();
+      y = 16;
+    }
+    const recentSnapshots = snapshots.slice(-15);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`Daily Valuation History (Last ${recentSnapshots.length} Snapshots)`, 14, y);
+
+    autoTable(doc, {
+      startY: y + 3,
+      head: [[
+        'Date',
+        `Total Value (${baseCurrency})`,
+        `Total Cost (${baseCurrency})`,
+        `Day Change (${baseCurrency})`,
+        'USD/INR',
+        'Holdings',
+      ]],
+      body: recentSnapshots.map((s) => {
+        const snapDiv = baseCurrency === 'INR' ? 1 : s.usdToInr > 0 ? s.usdToInr : divisor;
+        const val = baseCurrency === 'INR' ? s.totalValueInr : s.totalValueUsd;
+        return [
+          s.date,
+          formatPdfMoney(val, baseCurrency),
+          formatPdfMoney(s.totalCostInr / snapDiv, baseCurrency),
+          formatPdfSignedMoney(s.dayChangeInr / snapDiv, baseCurrency),
+          s.usdToInr.toFixed(2),
+          String(s.holdingsCount),
+        ];
+      }),
+      theme: 'striped',
+      headStyles: { fillColor: [30, 41, 59], textColor: 255, fontSize: 7.8 },
+      bodyStyles: { fontSize: 7.5, textColor: [15, 23, 42] },
+      columnStyles: {
+        1: { halign: 'right' },
+        2: { halign: 'right' },
+        3: { halign: 'right' },
+        4: { halign: 'right' },
+        5: { halign: 'right' },
+      },
+      margin: { left: 14, right: 14 },
+    });
+  }
 
   // 4. Investor & Family Life Status (if saved)
   if (lifeProfile) {

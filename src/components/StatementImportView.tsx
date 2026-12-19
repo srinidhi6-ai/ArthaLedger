@@ -137,7 +137,7 @@ export const StatementImportView: React.FC<StatementImportViewProps> = ({
 
   const updateParsedField = (
     idx: number,
-    field: 'quantity' | 'avgCost' | 'currentPrice' | 'sipAmount',
+    field: 'quantity' | 'avgCost' | 'currentPrice' | 'sipAmount' | 'dividendValue',
     value: string,
   ) => {
     const num = Number(value);
@@ -145,6 +145,12 @@ export const StatementImportView: React.FC<StatementImportViewProps> = ({
       prev.map((item, i) =>
         i === idx ? { ...item, [field]: Number.isFinite(num) && num >= 0 ? num : 0 } : item,
       ),
+    );
+  };
+
+  const updateParsedCutoffDate = (idx: number, value: string) => {
+    setParsedItems((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, dividendCutoffDate: value.trim() } : item)),
     );
   };
 
@@ -359,6 +365,8 @@ export const StatementImportView: React.FC<StatementImportViewProps> = ({
                   <th className="py-3 px-4 text-right">Avg Cost</th>
                   <th className="py-3 px-4 text-right">Current Price</th>
                   <th className="py-3 px-4 text-right">Monthly SIP</th>
+                  <th className="py-3 px-4">Div Cutoff</th>
+                  <th className="py-3 px-4 text-right">Dividend</th>
                   <th className="py-3 px-4 text-right">Total Value</th>
                 </tr>
               </thead>
@@ -444,6 +452,26 @@ export const StatementImportView: React.FC<StatementImportViewProps> = ({
                           step="any"
                           value={item.sipAmount ?? 0}
                           onChange={(e) => updateParsedField(idx, 'sipAmount', e.target.value)}
+                          className="w-24 px-2 py-1 text-right text-xs font-mono tabular-nums border border-slate-200 rounded bg-slate-50"
+                        />
+                      </td>
+                      <td className="py-3 px-4">
+                        <input
+                          type="date"
+                          value={item.dividendCutoffDate || ''}
+                          onChange={(e) => updateParsedCutoffDate(idx, e.target.value)}
+                          aria-label={`Dividend cutoff date for ${item.name}`}
+                          className="w-32 px-2 py-1 text-xs font-mono tabular-nums border border-slate-200 rounded bg-slate-50"
+                        />
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={item.dividendValue ?? 0}
+                          onChange={(e) => updateParsedField(idx, 'dividendValue', e.target.value)}
+                          aria-label={`Dividend value for ${item.name}`}
                           className="w-24 px-2 py-1 text-right text-xs font-mono tabular-nums border border-slate-200 rounded bg-slate-50"
                         />
                       </td>
