@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, shell, dialog } = require('electron');
+const { app, BrowserWindow, session, shell, dialog } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const http = require('http');
@@ -9,6 +9,7 @@ const path = require('path');
 
 const APP_TITLE = 'ArthaLedger';
 const DEFAULT_PORT = 3000;
+let cleanUserAgent = '';
 
 let mainWindow = null;
 let serverProcess = null;
@@ -111,17 +112,36 @@ function resolveServerPaths() {
   };
 }
 
-function isAllowedAuthPopupUrl(targetUrl, originUrl) {
+function getCleanChromeUserAgent(rawUa) {
+  return String(rawUa || '')
+    .replace(/\s+Electron\/[\d.]+/i, '')
+    .replace(/\s+ArthaLedger\/[\d.]+/i, '')
+    .trim();
+}
+
+function isAllowedAuthPopupUrl(targetUrl, originUrl, frameName) {
+  if (!targetUrl || targetUrl === 'about:blank' || targetUrl.startsWith('about:blank#')) {
+    return true;
+  }
+  if (frameName && /firebaseauth/i.test(frameName)) {
+    return true;
+  }
   try {
     const parsed = new URL(targetUrl);
     if (originUrl && targetUrl.startsWith(originUrl)) return true;
+    if (parsed.pathname.includes('/__/auth/')) return true;
     const host = parsed.hostname.toLowerCase();
+    const isGoogleHost = /^(?:[a-z0-9-]+\.)*google\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(host);
     return (
       host === 'localhost' ||
-      host === 'accounts.google.com' ||
+      host === '127.0.0.1' ||
+      isGoogleHost ||
+      host === 'accounts.youtube.com' ||
       host.endsWith('.firebaseapp.com') ||
       host.endsWith('.web.app') ||
-      host.endsWith('.googleapis.com')
+      host.endsWith('.googleapis.com') ||
+      host.endsWith('.googleusercontent.com') ||
+      host.endsWith('.gstatic.com')
     );
   } catch {
     return false;
@@ -213,14 +233,20 @@ async function createMainWindow() {
     },
   });
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedAuthPopupUrl(url, serverUrl)) {
+  if (cleanUserAgent) {
+    mainWindow.webContents.setUserAgent(cleanUserAgent);
+  }
+
+  mainWindow.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    if (isAllowedAuthPopupUrl(url, serverUrl, frameName)) {
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
-          width: 520,
-          height: 680,
+          width: 540,
+          height: 700,
           autoHideMenuBar: true,
+          show: true,
+          backgroundColor: '#ffffff',
           webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
@@ -231,6 +257,27 @@ async function createMainWindow() {
     }
     openExternalSafely(url);
     return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('did-create-window', (childWindow) => {
+    childWindow.setMenuBarVisibility(false);
+    if (cleanUserAgent) {
+      childWindow.webContents.setUserAgent(cleanUserAgent);
+    }
+    childWindow.focus();
+    childWindow.webContents.setWindowOpenHandler(({ url, frameName }) => {
+      if (isAllowedAuthPopupUrl(url, serverUrl, frameName)) {
+        return { action: 'allow' };
+      }
+      openExternalSafely(url);
+      return { action: 'deny' };
+    });
+    childWindow.webContents.on('will-navigate', (event, targetUrl) => {
+      if (!isAllowedAuthPopupUrl(targetUrl, serverUrl)) {
+        event.preventDefault();
+        openExternalSafely(targetUrl);
+      }
+    });
   });
 
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
@@ -256,6 +303,10 @@ app.on('second-instance', () => {
 
 app.whenReady().then(async () => {
   try {
+    cleanUserAgent = getCleanChromeUserAgent(session.defaultSession.getUserAgent());
+    if (cleanUserAgent) {
+      session.defaultSession.setUserAgent(cleanUserAgent);
+    }
     await createMainWindow();
   } catch (err) {
     dialog.showErrorBox(

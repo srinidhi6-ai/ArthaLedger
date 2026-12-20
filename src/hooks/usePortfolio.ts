@@ -376,11 +376,19 @@ export function usePortfolio() {
         setAuthError('Pop-up was blocked by your browser. Please allow pop-ups for this site and try again.');
         return;
       }
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError('This app domain is not authorized in Firebase Authentication. Add localhost (or your domain) in Firebase Console.');
+        return;
+      }
       if (code === 'auth/network-request-failed') {
         setAuthError('Network error while signing in. Please check your connection and try again.');
         return;
       }
-      setAuthError('Could not complete Google sign-in. Please try again.');
+      setAuthError(
+        code
+          ? `Could not complete Google sign-in (${code}). Please try again.`
+          : 'Could not complete Google sign-in. Please try again.',
+      );
     } finally {
       signInInFlightRef.current = false;
       setIsSigningIn(false);
