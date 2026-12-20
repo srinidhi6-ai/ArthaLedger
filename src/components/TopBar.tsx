@@ -7,6 +7,8 @@ interface TopBarProps {
   onSelectTab: (tab: NavTab) => void;
   isSignedIn: boolean;
   onPrimaryAction: () => void;
+  primaryActionDisabled?: boolean;
+  primaryActionLabel?: string;
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
@@ -22,6 +24,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectTab,
   isSignedIn,
   onPrimaryAction,
+  primaryActionDisabled = false,
+  primaryActionLabel,
 }) => {
   return (
     <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
@@ -60,10 +64,11 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="shrink-0">
           <button
             type="button"
+            disabled={primaryActionDisabled}
             onClick={onPrimaryAction}
-            className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700"
+            className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700"
           >
-            {isSignedIn ? 'Add Asset' : 'Sign In'}
+            {primaryActionLabel || (isSignedIn ? 'Add Asset' : 'Sign In')}
           </button>
         </div>
       </div>

@@ -2,6 +2,11 @@
   "appId": "com.arthaledger.desktop",
   "productName": "ArthaLedger",
   "copyright": "Copyright © ArthaLedger",
+  "extraMetadata": {
+    "main": "electron/main.cjs",
+    "description": "ArthaLedger multi-asset wealth and daily portfolio tracker",
+    "author": "ArthaLedger"
+  },
   "directories": {
     "output": "release"
   },

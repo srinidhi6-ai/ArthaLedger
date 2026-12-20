@@ -1016,6 +1016,110 @@ function normalizeMfTextToTokens(input: string): string[] {
     .filter((t) => t.length > 0);
 }
 
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  const curr = new Array<number>(b.length + 1);
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+function mfTokenMatchStrength(queryToken: string, candidateToken: string): number {
+  if (queryToken === candidateToken) return 1;
+  // Allow safe fuzzy matching for longer words with minor typos (e.g. "aribitate" -> "arbitrage")
+  if (queryToken.length >= 5 && candidateToken.length >= 5) {
+    if (queryToken[0] !== candidateToken[0]) return 0;
+    const maxLen = Math.max(queryToken.length, candidateToken.length);
+    if (Math.abs(queryToken.length - candidateToken.length) > 2) return 0;
+    const dist = levenshteinDistance(queryToken, candidateToken);
+    const maxAllowed = maxLen >= 8 ? 3 : maxLen >= 6 ? 2 : 1;
+    if (dist <= maxAllowed) {
+      return 1 - dist / maxLen;
+    }
+  }
+  return 0;
+}
+
+const MF_DISTINCTIVE_EXTRA_QUALIFIERS = new Set([
+  'omni',
+  'fof',
+  'income',
+  'plus',
+  'bonus',
+  'institutional',
+  'hybrid',
+  'advantage',
+  'aggressive',
+  'conservative',
+  'floating',
+  'floater',
+  'gilt',
+  'overnight',
+  'liquid',
+  'ultra',
+  'arbitrage',
+  'retirement',
+  'children',
+  'child',
+  'elss',
+  'tax',
+  'index',
+  'nifty',
+  'sensex',
+  'gold',
+  'silver',
+  'commodities',
+]);
+
+function countMfFuzzyOverlap(
+  queryTokens: string[],
+  candidateTokens: string[],
+): { matchedWeight: number; matchedCount: number; firstWordMatched: boolean; extraQualifierPenalty: number } {
+  let matchedWeight = 0;
+  let matchedCount = 0;
+  let firstWordMatched = false;
+
+  for (let qi = 0; qi < queryTokens.length; qi++) {
+    const qt = queryTokens[qi];
+    let best = 0;
+    for (const ct of candidateTokens) {
+      const s = mfTokenMatchStrength(qt, ct);
+      if (s > best) best = s;
+      if (best === 1) break;
+    }
+    if (best > 0) {
+      matchedWeight += best;
+      matchedCount++;
+      if (qi === 0) firstWordMatched = true;
+    }
+  }
+
+  let extraQualifierPenalty = 0;
+  for (const ct of candidateTokens) {
+    if (!MF_DISTINCTIVE_EXTRA_QUALIFIERS.has(ct)) continue;
+    const inQuery = queryTokens.some((qt) => mfTokenMatchStrength(qt, ct) > 0);
+    if (!inQuery) extraQualifierPenalty += 12;
+  }
+
+  return { matchedWeight, matchedCount, firstWordMatched, extraQualifierPenalty };
+}
+
+function isMfPriceDateStale(priceDate?: string): boolean {
+  if (!priceDate) return false;
+  const ms = Date.parse(priceDate);
+  if (!Number.isFinite(ms)) return false;
+  return Date.now() - ms > 30 * 86400 * 1000;
+}
+
 function parseAmfiDateToIso(rawDate: string): string | undefined {
   const m = rawDate.trim().match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/);
   if (m) {
@@ -1209,52 +1313,61 @@ function findBestAmfiScheme(
     if (entry.coreTokens.length === 0) continue;
     const entrySet = new Set(entry.coreTokens);
 
-    let overlap = 0;
-    for (const qt of queryTokens) {
-      if (entrySet.has(qt)) overlap++;
-    }
-    if (overlap === 0) continue;
+    const { matchedWeight, matchedCount, firstWordMatched, extraQualifierPenalty } =
+      countMfFuzzyOverlap(queryTokens, entry.coreTokens);
+    if (matchedCount === 0) continue;
 
-    const queryCoverage = overlap / queryTokens.length;
-    const schemeCoverage = overlap / entry.coreTokens.length;
+    const queryCoverage = matchedWeight / queryTokens.length;
+    const schemeCoverage = matchedWeight / entry.coreTokens.length;
     const isEdelweissBharatBond =
       queryFirst === 'edelweiss' && entrySet.has('bharat') && entrySet.has('bond');
 
     // Require strong coverage of the user's holding words
-    if (queryCoverage < 0.55 && overlap < 3) continue;
+    if (queryCoverage < 0.55 && matchedCount < 3) continue;
     // If query has 2+ words and first word is AMC (e.g. "edelweiss"), require it in scheme or Bharat Bond alias
     if (
       queryTokens.length >= 2 &&
-      !entrySet.has(queryFirst) &&
+      !firstWordMatched &&
       !isEdelweissBharatBond &&
       queryCoverage < 0.8
     ) {
       continue;
     }
 
-    let score = queryCoverage * 60 + schemeCoverage * 30;
-    if (entrySet.has(queryFirst)) score += 6;
-    if (entry.coreTokens[0] === queryFirst) score += 6;
+    let score = queryCoverage * 60 + schemeCoverage * 36 - extraQualifierPenalty;
+    if (firstWordMatched) score += 6;
+    if (mfTokenMatchStrength(queryFirst, entry.coreTokens[0]) > 0) score += 6;
     for (const st of symTokens) {
       if (entrySet.has(st)) score += 2;
     }
 
+    // Strongly penalize discontinued/stale AMFI schemes (e.g. old Bonus / Institutional plans)
+    if (isMfPriceDateStale(entry.priceDate)) {
+      score -= 30;
+    }
+    if (!/\b(bonus)\b/i.test(combinedMeta) && /\bbonus\b/i.test(entry.fullName)) {
+      score -= 20;
+    }
+    if (!/\b(institutional|inst)\b/i.test(combinedMeta) && /\binstitutional\b/i.test(entry.fullName)) {
+      score -= 20;
+    }
+
     // Plan preference
     if (wantsRegular) {
-      if (entry.isRegular) score += 8;
-      else if (entry.isDirect) score -= 4;
+      if (entry.isRegular) score += 10;
+      else if (entry.isDirect) score -= 6;
     } else {
-      if (entry.isDirect) score += 8;
-      else if (entry.isRegular) score -= 4;
+      if (entry.isDirect) score += 10;
+      else if (entry.isRegular) score -= 6;
     }
 
     // Option preference
     if (wantsIdcw) {
-      if (entry.isIdcw) score += 8;
-      else if (entry.isGrowth) score -= 4;
+      if (entry.isIdcw) score += 10;
+      else if (entry.isGrowth) score -= 6;
     } else {
-      if (entry.isGrowth) score += 8;
-      else if (entry.isIdcw) score -= 4;
+      if (entry.isGrowth) score += 10;
+      else if (entry.isIdcw) score -= 6;
     }
 
     if (score > bestScore) {
@@ -1295,12 +1408,20 @@ async function fetchGrowwMutualFundNav(
       ),
     );
 
-    const candidateIds: string[] = [];
+    const referenceTokens = Array.from(
+      new Set(
+        normalizeMfTextToTokens(matchedEntry?.schemeName || h.name).filter(
+          (t) => !MF_PLAN_STOP_WORDS.has(t),
+        ),
+      ),
+    );
+
+    const candidateEntries: Array<{ sid: string; title: string; preScore: number }> = [];
     const seenIds = new Set<string>();
 
     for (const q of queries.slice(0, 3)) {
       const sResp = await fetch(
-        `https://groww.in/v1/api/search/v3/query/global/st_p_query?page=0&query=${encodeURIComponent(q)}&size=8&web=true`,
+        `https://groww.in/v1/api/search/v3/query/global/st_p_query?page=0&query=${encodeURIComponent(q)}&size=10&web=true`,
         {
           cache: 'no-store',
           headers: { 'User-Agent': 'Mozilla/5.0' },
@@ -1322,45 +1443,52 @@ async function fetchGrowwMutualFundNav(
       );
       if (items.length === 0) continue;
 
-      // Sort by Direct/Regular and Growth/IDCW preference
-      items.sort((a, b) => {
-        const scoreId = (sid: string) => {
-          const s = sid.toLowerCase();
-          let pts = 0;
-          if (wantsRegular ? s.includes('regular') : s.includes('direct')) pts += 4;
-          if (wantsIdcw ? s.includes('idcw') || s.includes('dividend') : s.includes('growth')) pts += 4;
-          return pts;
-        };
-        return scoreId(b.search_id!) - scoreId(a.search_id!);
-      });
-
       for (const it of items) {
         const sid = it.search_id!.trim();
+        const title = (it.title || sid.replace(/-/g, ' ')).trim();
+        const sLower = sid.toLowerCase();
+        const candTokens = Array.from(
+          new Set(normalizeMfTextToTokens(title).filter((t) => !MF_PLAN_STOP_WORDS.has(t))),
+        );
+        const { matchedWeight, extraQualifierPenalty } = countMfFuzzyOverlap(
+          referenceTokens,
+          candTokens,
+        );
+        const qCov = referenceTokens.length > 0 ? matchedWeight / referenceTokens.length : 0;
+        const sCov = candTokens.length > 0 ? matchedWeight / candTokens.length : 0;
+        let preScore = qCov * 60 + sCov * 36 - extraQualifierPenalty;
+        if (wantsRegular ? sLower.includes('regular') : sLower.includes('direct')) preScore += 8;
+        if (wantsIdcw ? sLower.includes('idcw') || sLower.includes('dividend') : sLower.includes('growth')) preScore += 8;
+
         if (!seenIds.has(sid)) {
           seenIds.add(sid);
-          candidateIds.push(sid);
-          // Also add -regular- variant if user explicitly wants Regular and search returned -direct-
+          candidateEntries.push({ sid, title, preScore });
           if (wantsRegular && sid.includes('-direct-')) {
             const regVariant = sid.replace('-direct-', '-regular-');
             if (!seenIds.has(regVariant)) {
               seenIds.add(regVariant);
-              candidateIds.push(regVariant);
+              candidateEntries.push({ sid: regVariant, title, preScore: preScore + 2 });
             }
           }
         }
       }
-      if (candidateIds.length >= 4) break;
+      if (candidateEntries.length >= 6) break;
     }
 
-    if (candidateIds.length === 0) return null;
+    if (candidateEntries.length === 0) return null;
 
-    const queryTokens = Array.from(
-      new Set(
-        normalizeMfTextToTokens(h.name).filter((t) => !MF_PLAN_STOP_WORDS.has(t)),
-      ),
-    );
+    candidateEntries.sort((a, b) => b.preScore - a.preScore);
 
-    for (const sid of candidateIds.slice(0, 4)) {
+    let bestUnmatched: {
+      price: number;
+      prevClose: number;
+      schemeName: string;
+      priceDate?: string;
+      score: number;
+    } | null = null;
+
+    for (const cand of candidateEntries.slice(0, 6)) {
+      const sid = cand.sid;
       try {
         const dResp = await fetch(
           `https://groww.in/v1/api/data/mf/web/v4/scheme/search/${encodeURIComponent(sid)}`,
@@ -1392,27 +1520,12 @@ async function fetchGrowwMutualFundNav(
           (expectedIsin && detailIsin === expectedIsin) ||
           (expectedCode && detailCode === expectedCode);
 
-        const detailName = (d.scheme_name || sid.replace(/-/g, ' ')).trim();
-        if (!exactIdMatch) {
-          // Verify token match and Direct/Regular + Growth/IDCW compatibility
-          const planStr = `${d.plan_type || ''} ${detailName}`.toLowerCase();
-          const optStr = `${d.scheme_type || ''} ${detailName}`.toLowerCase();
-          if (wantsRegular && /\bdirect\b/.test(planStr)) continue;
-          if (!wantsRegular && /\bregular\b/.test(planStr)) continue;
-          if (wantsIdcw && /\bgrowth\b/.test(optStr) && !/\b(idcw|dividend)\b/.test(optStr)) continue;
-          if (!wantsIdcw && /\b(idcw|dividend)\b/.test(optStr)) continue;
-
-          const detailTokens = new Set(
-            normalizeMfTextToTokens(detailName).filter((t) => !MF_PLAN_STOP_WORDS.has(t)),
-          );
-          let overlap = 0;
-          for (const qt of queryTokens) {
-            if (detailTokens.has(qt)) overlap++;
-          }
-          const coverage = queryTokens.length > 0 ? overlap / queryTokens.length : 0;
-          if (coverage < 0.6 && overlap < 3) continue;
+        // If AMFI already resolved an authoritative ISIN or schemeCode, NEVER substitute a different scheme!
+        if ((expectedIsin || expectedCode) && !exactIdMatch) {
+          continue;
         }
 
+        const detailName = (d.scheme_name || sid.replace(/-/g, ' ')).trim();
         const priceDate = d.nav_date ? parseAmfiDateToIso(d.nav_date) : undefined;
         const ret1d = Number(d.simple_return?.return1d);
         let prevClose = nav;
@@ -1420,15 +1533,57 @@ async function fetchGrowwMutualFundNav(
           prevClose = Number((nav / (1 + ret1d / 100)).toFixed(4));
         }
 
-        return {
-          price: Number(nav.toFixed(4)),
-          prevClose,
-          schemeName: detailName,
-          priceDate,
-        };
+        if (exactIdMatch) {
+          return {
+            price: Number(nav.toFixed(4)),
+            prevClose,
+            schemeName: detailName,
+            priceDate,
+          };
+        }
+
+        // Verify token match, scheme coverage, and Direct/Regular + Growth/IDCW compatibility
+        const planStr = `${d.plan_type || ''} ${detailName}`.toLowerCase();
+        const optStr = `${d.scheme_type || ''} ${detailName}`.toLowerCase();
+        if (wantsRegular && /\bdirect\b/.test(planStr)) continue;
+        if (!wantsRegular && /\bregular\b/.test(planStr)) continue;
+        if (wantsIdcw && /\bgrowth\b/.test(optStr) && !/\b(idcw|dividend)\b/.test(optStr)) continue;
+        if (!wantsIdcw && /\b(idcw|dividend)\b/.test(optStr)) continue;
+
+        const detailTokens = Array.from(
+          new Set(normalizeMfTextToTokens(detailName).filter((t) => !MF_PLAN_STOP_WORDS.has(t))),
+        );
+        const { matchedWeight, matchedCount, extraQualifierPenalty } = countMfFuzzyOverlap(
+          referenceTokens,
+          detailTokens,
+        );
+        const qCov = referenceTokens.length > 0 ? matchedWeight / referenceTokens.length : 0;
+        const sCov = detailTokens.length > 0 ? matchedWeight / detailTokens.length : 0;
+        if ((qCov < 0.65 && matchedCount < 3) || sCov < 0.6 || extraQualifierPenalty > 0) {
+          continue;
+        }
+        const score = qCov * 60 + sCov * 36 - extraQualifierPenalty;
+        if (!bestUnmatched || score > bestUnmatched.score) {
+          bestUnmatched = {
+            price: Number(nav.toFixed(4)),
+            prevClose,
+            schemeName: detailName,
+            priceDate,
+            score,
+          };
+        }
       } catch {
         continue;
       }
+    }
+
+    if (bestUnmatched) {
+      return {
+        price: bestUnmatched.price,
+        prevClose: bestUnmatched.prevClose,
+        schemeName: bestUnmatched.schemeName,
+        priceDate: bestUnmatched.priceDate,
+      };
     }
 
     return null;
@@ -1455,10 +1610,15 @@ async function fetchIndianMutualFundNav(
     const growwPromise = fetchGrowwMutualFundNav(h, matchedEntry);
 
     if (!schemeCode) {
-      // Fallback to mfapi search if AMFI catalog unavailable or didn't match
-      const cleanTerms = normalizeMfTextToTokens(h.name).filter((t) => !MF_PLAN_STOP_WORDS.has(t));
+      // Fallback to mfapi search ONLY with strict token + plan/option validation
+      const combinedMeta = `${h.name} ${h.symbol} ${h.notes || ''}`;
+      const wantsRegular = /\b(regular|reg)\b/i.test(combinedMeta);
+      const wantsIdcw = /\b(idcw|dividend|div)\b/i.test(combinedMeta);
+      const cleanTerms = Array.from(
+        new Set(normalizeMfTextToTokens(h.name).filter((t) => !MF_PLAN_STOP_WORDS.has(t))),
+      );
       const searchCandidates = Array.from(
-        new Set([h.name.trim(), cleanTerms.slice(0, 4).join(' '), cleanTerms.slice(0, 2).join(' ')].filter(Boolean)),
+        new Set([h.name.trim(), cleanTerms.slice(0, 4).join(' ')].filter((q) => q.length >= 6)),
       );
       for (const q of searchCandidates) {
         const searchUrl = `https://api.mfapi.in/mf/search?q=${encodeURIComponent(q)}`;
@@ -1466,12 +1626,41 @@ async function fetchIndianMutualFundNav(
         if (!searchResp.ok) continue;
         const matches = (await searchResp.json()) as Array<{ schemeCode?: number; schemeName?: string }>;
         if (!Array.isArray(matches) || matches.length === 0) continue;
-        const directGrowth = matches.find(
-          (m) => /direct/i.test(m.schemeName || '') && /growth/i.test(m.schemeName || ''),
-        );
-        const chosen = directGrowth || matches[0];
-        if (chosen?.schemeCode) {
-          schemeCode = String(chosen.schemeCode);
+
+        let bestMatch: { code: string; score: number } | null = null;
+        for (const m of matches) {
+          if (!m.schemeCode || !m.schemeName) continue;
+          const nameStr = m.schemeName;
+          if (!/\b(bonus)\b/i.test(combinedMeta) && /\bbonus\b/i.test(nameStr)) continue;
+          if (!/\b(institutional|inst)\b/i.test(combinedMeta) && /\binstitutional\b/i.test(nameStr)) continue;
+
+          const candTokens = Array.from(
+            new Set(normalizeMfTextToTokens(nameStr).filter((t) => !MF_PLAN_STOP_WORDS.has(t))),
+          );
+          const { matchedWeight, matchedCount, extraQualifierPenalty } = countMfFuzzyOverlap(
+            cleanTerms,
+            candTokens,
+          );
+          const qCov = cleanTerms.length > 0 ? matchedWeight / cleanTerms.length : 0;
+          const sCov = candTokens.length > 0 ? matchedWeight / candTokens.length : 0;
+          if ((qCov < 0.65 && matchedCount < 3) || sCov < 0.55) continue;
+
+          let score = qCov * 60 + sCov * 36 - extraQualifierPenalty;
+          const isDir = /\bdirect\b/i.test(nameStr);
+          const isReg = /\bregular\b/i.test(nameStr);
+          const isGr = /\bgrowth\b/i.test(nameStr);
+          const isDiv = /\b(idcw|dividend)\b/i.test(nameStr);
+          if (wantsRegular ? isReg : isDir) score += 10;
+          else if (wantsRegular ? isDir : isReg) score -= 6;
+          if (wantsIdcw ? isDiv : isGr) score += 10;
+          else if (wantsIdcw ? isGr : isDiv) score -= 6;
+
+          if (score >= 45 && (!bestMatch || score > bestMatch.score)) {
+            bestMatch = { code: String(m.schemeCode), score };
+          }
+        }
+        if (bestMatch) {
+          schemeCode = bestMatch.code;
           break;
         }
       }
@@ -1548,7 +1737,6 @@ async function fetchIndianMutualFundNav(
       if (growwIsSameOrNewer) {
         let prevClose = growwResult.prevClose;
         if (
-          prevClose === growwResult.price &&
           amfiResult &&
           amfiResult.priceDate &&
           growwResult.priceDate &&
@@ -1556,11 +1744,11 @@ async function fetchIndianMutualFundNav(
         ) {
           prevClose = amfiResult.price;
         } else if (
-          prevClose === growwResult.price &&
           amfiResult &&
           amfiResult.prevClose > 0 &&
           amfiResult.prevClose !== growwResult.price
         ) {
+          // Prefer official AMFI previous day NAV over Groww's rounded 1d % estimate
           prevClose = amfiResult.prevClose;
         }
         return {

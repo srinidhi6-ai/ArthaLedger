@@ -31,6 +31,7 @@ xcopy /E /I /Y dist build-electron\dist >nul
 if errorlevel 1 goto :fail
 
 echo [4/4] Packaging Windows installer and portable .exe...
+if exist release rmdir /s /q release
 call npm install --no-save electron electron-builder
 if errorlevel 1 goto :fail
 call npx electron-builder --win --x64 --config electron-builder.json

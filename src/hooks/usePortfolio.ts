@@ -110,14 +110,20 @@ export function usePortfolio() {
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [isGeneratingInsights, setIsGeneratingInsights] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const autoSyncTriggeredRef = useRef<string | null>(null);
   const settingsReadyRef = useRef(false);
+  const signInInFlightRef = useRef(false);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
+      if (firebaseUser) {
+        setAuthError(null);
+      }
       if (!firebaseUser) {
         setSettings(null);
         setHoldings([]);
@@ -352,7 +358,33 @@ export function usePortfolio() {
   );
 
   const signInWithGoogle = useCallback(async () => {
-    await signInWithPopup(auth, googleProvider);
+    if (signInInFlightRef.current) return;
+    signInInFlightRef.current = true;
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/cancelled-popup-request' || code === 'auth/popup-closed-by-user') {
+        return;
+      }
+      if (code === 'auth/popup-blocked') {
+        setAuthError('Pop-up was blocked by your browser. Please allow pop-ups for this site and try again.');
+        return;
+      }
+      if (code === 'auth/network-request-failed') {
+        setAuthError('Network error while signing in. Please check your connection and try again.');
+        return;
+      }
+      setAuthError('Could not complete Google sign-in. Please try again.');
+    } finally {
+      signInInFlightRef.current = false;
+      setIsSigningIn(false);
+    }
   }, []);
 
   const signOutUser = useCallback(async () => {
@@ -1428,6 +1460,8 @@ export function usePortfolio() {
     isGeneratingInsights,
     isChatResponding,
     chatError,
+    isSigningIn,
+    authError,
     signInWithGoogle,
     signOutUser,
     updatePreferences,

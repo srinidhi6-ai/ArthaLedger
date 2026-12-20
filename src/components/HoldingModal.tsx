@@ -167,7 +167,10 @@ export const HoldingModal: React.FC<HoldingModalProps> = ({
           quantity: qtyNum,
           avgCost: Number.isFinite(costNum) && costNum >= 0 ? costNum : 0,
           currentPrice: priceNum,
-          previousClose: editingHolding ? editingHolding.previousClose : priceNum,
+          previousClose:
+            editingHolding && Math.abs(priceNum - editingHolding.currentPrice) < 0.0001
+              ? editingHolding.previousClose
+              : priceNum,
           couponRate: Number.isFinite(couponNum) ? Math.min(100, Math.max(0, couponNum)) : 0,
           sipAmount: Number.isFinite(sipNum) ? Math.max(0, sipNum) : 0,
           sipDay: Number.isFinite(sipDayNum) ? Math.min(31, Math.max(0, Math.round(sipDayNum))) : 0,

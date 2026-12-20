@@ -48,6 +48,8 @@ function PortfolioWorkspace() {
     isGeneratingInsights,
     isChatResponding,
     chatError,
+    isSigningIn,
+    authError,
     signInWithGoogle,
     signOutUser,
     updatePreferences,
@@ -114,6 +116,8 @@ function PortfolioWorkspace() {
           onSelectTab={setActiveTab}
           isSignedIn={false}
           onPrimaryAction={() => void signInWithGoogle()}
+          primaryActionDisabled={isSigningIn}
+          primaryActionLabel={isSigningIn ? 'Signing in...' : 'Sign In'}
         />
 
         <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-12 lg:py-20 flex items-center">
@@ -132,15 +136,21 @@ function PortfolioWorkspace() {
               <div className="mt-8 flex flex-wrap items-center gap-4">
                 <button
                   type="button"
+                  disabled={isSigningIn}
                   onClick={() => void signInWithGoogle()}
-                  className="px-6 py-3 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors cursor-pointer"
+                  className="px-6 py-3 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
-                  Continue with Google
+                  {isSigningIn ? 'Signing in...' : 'Continue with Google'}
                 </button>
                 <span className="text-xs text-slate-500">
                   Private Firestore persistence · INR &amp; USD conversion
                 </span>
               </div>
+              {authError && (
+                <p role="alert" className="mt-3 text-xs font-medium text-red-700">
+                  {authError}
+                </p>
+              )}
             </div>
 
             <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-8 flex flex-col justify-between">
