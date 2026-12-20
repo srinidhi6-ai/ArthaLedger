@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -92,6 +99,74 @@ function sanitizeHoldingInput(input: HoldingInput) {
   };
 }
 
+const LOCAL_WORKSPACE_KEY = 'arthaledger_local_workspace_v1';
+const LOCAL_UID = 'local-device';
+
+interface LocalWorkspaceData {
+  settings: UserSettings;
+  holdings: Holding[];
+  snapshots: DailySnapshot[];
+  statementImports: StatementImportRecord[];
+  recommendations: MarketRecommendationData[];
+  advisorMessages: AdvisorChatMessage[];
+  chatPatches: Record<string, Partial<InvestorLifeProfile>>;
+  chatHoldingOps: Record<string, ChatHoldingOperation[]>;
+}
+
+function createDefaultLocalSettings(): UserSettings {
+  return {
+    uid: LOCAL_UID,
+    email: 'local@device',
+    displayName: 'Local Workspace',
+    baseCurrency: 'INR',
+    autoDailySync: true,
+    lastDailySyncDate: '',
+    usdToInr: 85.2,
+  };
+}
+
+function loadLocalWorkspace(): LocalWorkspaceData {
+  const fallback: LocalWorkspaceData = {
+    settings: createDefaultLocalSettings(),
+    holdings: [],
+    snapshots: [],
+    statementImports: [],
+    recommendations: [],
+    advisorMessages: [],
+    chatPatches: {},
+    chatHoldingOps: {},
+  };
+  try {
+    const raw = window.localStorage.getItem(LOCAL_WORKSPACE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<LocalWorkspaceData>;
+    return {
+      settings: parsed.settings ? { ...createDefaultLocalSettings(), ...parsed.settings } : fallback.settings,
+      holdings: Array.isArray(parsed.holdings) ? parsed.holdings : [],
+      snapshots: Array.isArray(parsed.snapshots) ? parsed.snapshots : [],
+      statementImports: Array.isArray(parsed.statementImports) ? parsed.statementImports : [],
+      recommendations: Array.isArray(parsed.recommendations) ? parsed.recommendations : [],
+      advisorMessages: Array.isArray(parsed.advisorMessages) ? parsed.advisorMessages : [],
+      chatPatches: parsed.chatPatches && typeof parsed.chatPatches === 'object' ? parsed.chatPatches : {},
+      chatHoldingOps: parsed.chatHoldingOps && typeof parsed.chatHoldingOps === 'object' ? parsed.chatHoldingOps : {},
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveLocalWorkspace(data: LocalWorkspaceData) {
+  try {
+    window.localStorage.setItem(LOCAL_WORKSPACE_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore storage quota / private-mode errors
+  }
+}
+
+function makeLocalId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
 export function usePortfolio() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -118,29 +193,68 @@ export function usePortfolio() {
   const signInInFlightRef = useRef(false);
 
   useEffect(() => {
+    void getRedirectResult(auth).catch((error) => {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : '';
+      if (code && code !== 'auth/no-auth-event') {
+        setAuthError(`Could not complete Google sign-in (${code}). Please try again.`);
+      }
+    });
+
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
       if (firebaseUser) {
         setAuthError(null);
+        signInInFlightRef.current = false;
+        setIsSigningIn(false);
       }
       if (!firebaseUser) {
-        setSettings(null);
-        setHoldings([]);
-        setSnapshots([]);
-        setStatementImports([]);
-        setRecommendations([]);
-        setAdvisorMessages([]);
-        setChatPatches({});
-        setChatHoldingOps({});
+        const local = loadLocalWorkspace();
+        setSettings(local.settings);
+        setHoldings(local.holdings);
+        setSnapshots(local.snapshots);
+        setStatementImports(local.statementImports);
+        setRecommendations(local.recommendations);
+        setAdvisorMessages(local.advisorMessages);
+        setChatPatches(local.chatPatches);
+        setChatHoldingOps(local.chatHoldingOps);
         setChatError(null);
         setDataLoading(false);
-        settingsReadyRef.current = false;
+        settingsReadyRef.current = true;
         autoSyncTriggeredRef.current = null;
       }
     });
     return unsubscribe;
   }, []);
+
+  // Persist local workspace changes automatically when signed out
+  useEffect(() => {
+    if (!authReady || user || !settings) return;
+    saveLocalWorkspace({
+      settings,
+      holdings,
+      snapshots,
+      statementImports,
+      recommendations,
+      advisorMessages,
+      chatPatches,
+      chatHoldingOps,
+    });
+  }, [
+    authReady,
+    user,
+    settings,
+    holdings,
+    snapshots,
+    statementImports,
+    recommendations,
+    advisorMessages,
+    chatPatches,
+    chatHoldingOps,
+  ]);
 
   // Ensure user profile document exists and subscribe to user data
   useEffect(() => {
@@ -312,11 +426,8 @@ export function usePortfolio() {
 
   const upsertTodaySnapshot = useCallback(
     async (targetHoldings: Holding[], rate: number) => {
-      if (!user) return;
-      const uid = user.uid;
       const today = getTodayDateStr();
       const computed = computePortfolioMetrics(targetHoldings, rate);
-      const snapRef = doc(db, 'users', uid, 'snapshots', today);
 
       const payload = {
         totalValueInr: Number(computed.totalValueInr.toFixed(2)),
@@ -333,6 +444,28 @@ export function usePortfolio() {
         fixedIncomeValueInr: Number(computed.fixedIncomeValueInr.toFixed(2)),
         realAssetsValueInr: Number(computed.realAssetsValueInr.toFixed(2)),
       };
+
+      if (!user) {
+        setSnapshots((prev) => {
+          const nextItem: DailySnapshot = {
+            id: today,
+            uid: LOCAL_UID,
+            date: today,
+            ...payload,
+          };
+          const idx = prev.findIndex((s) => s.date === today);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = nextItem;
+            return copy;
+          }
+          return [...prev, nextItem].sort((a, b) => a.date.localeCompare(b.date)).slice(-90);
+        });
+        return;
+      }
+
+      const uid = user.uid;
+      const snapRef = doc(db, 'users', uid, 'snapshots', today);
 
       try {
         const existingSnap = await getDoc(snapRef);
@@ -395,13 +528,45 @@ export function usePortfolio() {
     }
   }, []);
 
+  const signInWithGoogleRedirect = useCallback(async () => {
+    signInInFlightRef.current = true;
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : '';
+      setAuthError(
+        code
+          ? `Could not start redirect sign-in (${code}). Please try again.`
+          : 'Could not start redirect sign-in. Please try again.',
+      );
+      signInInFlightRef.current = false;
+      setIsSigningIn(false);
+    }
+  }, []);
+
+  const cancelSignIn = useCallback(() => {
+    signInInFlightRef.current = false;
+    setIsSigningIn(false);
+  }, []);
+
   const signOutUser = useCallback(async () => {
     await signOut(auth);
   }, []);
 
   const updatePreferences = useCallback(
     async (updates: { baseCurrency?: CurrencyCode; autoDailySync?: boolean }) => {
-      if (!user) return;
+      if (!user) {
+        setSettings((prev) => ({
+          ...(prev ?? createDefaultLocalSettings()),
+          ...updates,
+        }));
+        return;
+      }
       const uid = user.uid;
       const userRef = doc(db, 'users', uid);
       try {
@@ -418,10 +583,16 @@ export function usePortfolio() {
 
   const updateLifeProfile = useCallback(
     async (profile: InvestorLifeProfile) => {
-      if (!user) return;
+      const sanitized = sanitizeLifeProfile(profile);
+      if (!user) {
+        setSettings((prev) => ({
+          ...(prev ?? createDefaultLocalSettings()),
+          lifeProfile: sanitized,
+        }));
+        return;
+      }
       const uid = user.uid;
       const userRef = doc(db, 'users', uid);
-      const sanitized = sanitizeLifeProfile(profile);
       try {
         await updateDoc(userRef, {
           lifeProfile: sanitized,
@@ -436,9 +607,15 @@ export function usePortfolio() {
 
   const addHolding = useCallback(
     async (input: HoldingInput) => {
-      if (!user) return;
-      const uid = user.uid;
       const sanitized = sanitizeHoldingInput(input);
+      if (!user) {
+        const created: Holding = { id: makeLocalId('hld'), uid: LOCAL_UID, ...sanitized };
+        const nextHoldings: Holding[] = [...holdings, created];
+        setHoldings(nextHoldings);
+        await upsertTodaySnapshot(nextHoldings, usdToInr);
+        return;
+      }
+      const uid = user.uid;
       const holdingRef = doc(collection(db, 'users', uid, 'holdings'));
       try {
         await setDoc(holdingRef, {
@@ -461,9 +638,16 @@ export function usePortfolio() {
 
   const updateHolding = useCallback(
     async (holdingId: string, input: HoldingInput) => {
-      if (!user) return;
-      const uid = user.uid;
       const sanitized = sanitizeHoldingInput({ ...input, source: 'MANUAL' });
+      if (!user) {
+        const nextHoldings = holdings.map((h) =>
+          h.id === holdingId ? { ...h, ...sanitized } : h,
+        );
+        setHoldings(nextHoldings);
+        await upsertTodaySnapshot(nextHoldings, usdToInr);
+        return;
+      }
+      const uid = user.uid;
       const holdingRef = doc(db, 'users', uid, 'holdings', holdingId);
       try {
         await updateDoc(holdingRef, {
@@ -483,7 +667,12 @@ export function usePortfolio() {
 
   const deleteHolding = useCallback(
     async (holdingId: string) => {
-      if (!user) return;
+      if (!user) {
+        const nextHoldings = holdings.filter((h) => h.id !== holdingId);
+        setHoldings(nextHoldings);
+        await upsertTodaySnapshot(nextHoldings, usdToInr);
+        return;
+      }
       const uid = user.uid;
       const holdingRef = doc(db, 'users', uid, 'holdings', holdingId);
       try {
@@ -499,8 +688,6 @@ export function usePortfolio() {
 
   const recordSipInstallment = useCallback(
     async (holding: Holding, customAmount?: number) => {
-      if (!user) return;
-      const uid = user.uid;
       const installment = customAmount !== undefined ? customAmount : (holding.sipAmount ?? 0);
       if (installment <= 0) return;
 
@@ -527,6 +714,31 @@ export function usePortfolio() {
 
       const nextSipAmount = Math.max(0, Number(holding.sipAmount ?? installment));
       const nextSipDay = Math.min(31, Math.max(0, Math.round(Number(holding.sipDay ?? 0))));
+      const nextHoldings = holdings.map((h) =>
+        h.id === holding.id
+          ? {
+              ...h,
+              quantity: nextQty,
+              avgCost: nextAvgCost,
+              currentPrice: nextPrice,
+              sipAmount: nextSipAmount,
+              sipDay: nextSipDay,
+              source: 'MANUAL' as const,
+              lastPriceDate: today,
+            }
+          : h,
+      );
+
+      if (!user) {
+        setHoldings(nextHoldings);
+        await upsertTodaySnapshot(nextHoldings, usdToInr);
+        setSyncMessage(
+          `Logged SIP installment (${holding.currency} ${installment.toLocaleString()}) into ${holding.symbol}.`,
+        );
+        return;
+      }
+
+      const uid = user.uid;
       const holdingRef = doc(db, 'users', uid, 'holdings', holding.id);
 
       try {
@@ -541,20 +753,6 @@ export function usePortfolio() {
           updatedAt: serverTimestamp(),
         });
 
-        const nextHoldings = holdings.map((h) =>
-          h.id === holding.id
-            ? {
-                ...h,
-                quantity: nextQty,
-                avgCost: nextAvgCost,
-                currentPrice: nextPrice,
-                sipAmount: nextSipAmount,
-                sipDay: nextSipDay,
-                source: 'MANUAL' as const,
-                lastPriceDate: today,
-              }
-            : h,
-        );
         await upsertTodaySnapshot(nextHoldings, usdToInr);
         setSyncMessage(
           `Logged SIP installment (${holding.currency} ${installment.toLocaleString()}) into ${holding.symbol}.`,
@@ -568,9 +766,16 @@ export function usePortfolio() {
 
   const updateHoldingRelation = useCallback(
     async (holdingId: string, ownerRelation: OwnerRelation, holderName = '') => {
-      if (!user) return;
-      const uid = user.uid;
       const cleanName = holderName.trim().slice(0, 80);
+      if (!user) {
+        setHoldings((prev) =>
+          prev.map((h) =>
+            h.id === holdingId ? { ...h, ownerRelation, holderName: cleanName } : h,
+          ),
+        );
+        return;
+      }
+      const uid = user.uid;
       const holdingRef = doc(db, 'users', uid, 'holdings', holdingId);
       try {
         await updateDoc(holdingRef, {
@@ -587,8 +792,7 @@ export function usePortfolio() {
 
   const runDailyUpdate = useCallback(
     async (isAutomatic = false) => {
-      if (!user || holdings.length === 0 || isSyncingDaily) return;
-      const uid = user.uid;
+      if (holdings.length === 0 || isSyncingDaily) return;
       const today = getTodayDateStr();
       setIsSyncingDaily(true);
       setSyncError(null);
@@ -613,51 +817,82 @@ export function usePortfolio() {
         const nextRate = data.usdToInr > 0 ? data.usdToInr : usdToInr;
         const updatesById = new Map(data.updates.map((u) => [u.id, u]));
 
-        const batch = writeBatch(db);
-        const updatedHoldings: Holding[] = holdings.map((h) => {
-          const upd = updatesById.get(h.id);
-          if (!upd) return h;
+        if (!user) {
+          const updatedHoldings: Holding[] = holdings.map((h) => {
+            const upd = updatesById.get(h.id);
+            if (!upd) return h;
+            const newPrice = upd.newPrice >= 0 ? Number(upd.newPrice) : h.currentPrice;
+            const prevClose = upd.previousClose >= 0 ? Number(upd.previousClose) : h.currentPrice;
+            const resolvedPriceDate =
+              upd.priceDate && /^\d{4}-\d{2}-\d{2}$/.test(upd.priceDate)
+                ? upd.priceDate
+                : upd.method === 'UNCHANGED'
+                  ? h.lastPriceDate || today
+                  : today;
+            const nextSource = upd.method === 'UNCHANGED' ? h.source : ('DAILY_SYNC' as const);
+            return {
+              ...h,
+              currentPrice: newPrice,
+              previousClose: prevClose,
+              lastPriceDate: resolvedPriceDate,
+              source: nextSource,
+            };
+          });
+          setHoldings(updatedHoldings);
+          setSettings((prev) => ({
+            ...(prev ?? createDefaultLocalSettings()),
+            lastDailySyncDate: today,
+            usdToInr: Number(nextRate.toFixed(2)),
+          }));
+          await upsertTodaySnapshot(updatedHoldings, nextRate);
+        } else {
+          const uid = user.uid;
+          const batch = writeBatch(db);
+          const updatedHoldings: Holding[] = holdings.map((h) => {
+            const upd = updatesById.get(h.id);
+            if (!upd) return h;
 
-          const newPrice = upd.newPrice >= 0 ? Number(upd.newPrice) : h.currentPrice;
-          const prevClose = upd.previousClose >= 0 ? Number(upd.previousClose) : h.currentPrice;
-          const resolvedPriceDate =
-            upd.priceDate && /^\d{4}-\d{2}-\d{2}$/.test(upd.priceDate)
-              ? upd.priceDate
-              : upd.method === 'UNCHANGED'
-                ? h.lastPriceDate || today
-                : today;
-          const nextSource = upd.method === 'UNCHANGED' ? h.source : ('DAILY_SYNC' as const);
-          const ref = doc(db, 'users', uid, 'holdings', h.id);
-          batch.update(ref, {
-            currentPrice: newPrice,
-            previousClose: prevClose,
-            lastPriceDate: resolvedPriceDate,
-            source: nextSource,
+            const newPrice = upd.newPrice >= 0 ? Number(upd.newPrice) : h.currentPrice;
+            const prevClose = upd.previousClose >= 0 ? Number(upd.previousClose) : h.currentPrice;
+            const resolvedPriceDate =
+              upd.priceDate && /^\d{4}-\d{2}-\d{2}$/.test(upd.priceDate)
+                ? upd.priceDate
+                : upd.method === 'UNCHANGED'
+                  ? h.lastPriceDate || today
+                  : today;
+            const nextSource = upd.method === 'UNCHANGED' ? h.source : ('DAILY_SYNC' as const);
+            const ref = doc(db, 'users', uid, 'holdings', h.id);
+            batch.update(ref, {
+              currentPrice: newPrice,
+              previousClose: prevClose,
+              lastPriceDate: resolvedPriceDate,
+              source: nextSource,
+              updatedAt: serverTimestamp(),
+            });
+            return {
+              ...h,
+              currentPrice: newPrice,
+              previousClose: prevClose,
+              lastPriceDate: resolvedPriceDate,
+              source: nextSource,
+            };
+          });
+
+          const userRef = doc(db, 'users', uid);
+          batch.update(userRef, {
+            lastDailySyncDate: today,
+            usdToInr: Number(nextRate.toFixed(2)),
             updatedAt: serverTimestamp(),
           });
-          return {
-            ...h,
-            currentPrice: newPrice,
-            previousClose: prevClose,
-            lastPriceDate: resolvedPriceDate,
-            source: nextSource,
-          };
-        });
 
-        const userRef = doc(db, 'users', uid);
-        batch.update(userRef, {
-          lastDailySyncDate: today,
-          usdToInr: Number(nextRate.toFixed(2)),
-          updatedAt: serverTimestamp(),
-        });
+          try {
+            await batch.commit();
+          } catch (fsError) {
+            handleFirestoreError(fsError, OperationType.WRITE, `users/${uid}/holdings`);
+          }
 
-        try {
-          await batch.commit();
-        } catch (fsError) {
-          handleFirestoreError(fsError, OperationType.WRITE, `users/${uid}/holdings`);
+          await upsertTodaySnapshot(updatedHoldings, nextRate);
         }
-
-        await upsertTodaySnapshot(updatedHoldings, nextRate);
 
         const quotedCount = data.updates.filter((u) => u.method === 'MARKET_QUOTE').length;
         const accruedCount = data.updates.filter((u) => u.method === 'DAILY_ACCRUAL').length;
@@ -690,7 +925,7 @@ export function usePortfolio() {
 
   // Automatic daily tracking check when dashboard loads on a new day
   useEffect(() => {
-    if (!authReady || !user || !settings || dataLoading) return;
+    if (!authReady || !settings || dataLoading) return;
     if (!settings.autoDailySync || holdings.length === 0) return;
 
     const today = getTodayDateStr();
@@ -698,20 +933,19 @@ export function usePortfolio() {
       autoSyncTriggeredRef.current = today;
       void runDailyUpdate(true);
     }
-  }, [authReady, user, settings, dataLoading, holdings.length, runDailyUpdate]);
+  }, [authReady, settings, dataLoading, holdings.length, runDailyUpdate]);
 
   const applyStatementItems = useCallback(
     async (
       items: ParsedStatementItem[],
       meta: { fileName: string; brokerOrInstitution: string; statementDate: string },
     ) => {
-      if (!user) return;
-      const uid = user.uid;
       const today = getTodayDateStr();
       const selectedItems = items.filter((item) => item.selected);
       if (selectedItems.length === 0) return;
 
-      const batch = writeBatch(db);
+      const activeUid = user ? user.uid : LOCAL_UID;
+      const batch = user ? writeBatch(db) : null;
       const nextHoldingsMap = new Map(holdings.map((h) => [h.id, h]));
 
       for (const item of selectedItems) {
@@ -757,24 +991,26 @@ export function usePortfolio() {
               : existing.ownerRelation || sanitized.ownerRelation;
           const preservedHolderName =
             sanitized.holderName || existing.holderName || '';
-          const ref = doc(db, 'users', uid, 'holdings', existing.id);
-          batch.update(ref, {
-            quantity: sanitized.quantity,
-            avgCost: sanitized.avgCost,
-            currentPrice: sanitized.currentPrice,
-            previousClose: existing.currentPrice,
-            couponRate: sanitized.couponRate,
-            sipAmount: preservedSip,
-            sipDay: preservedSipDay,
-            dividendCutoffDate: preservedDivCutoff,
-            dividendValue: preservedDivValue,
-            ownerRelation: preservedRelation,
-            holderName: preservedHolderName,
-            source: 'STATEMENT',
-            lastPriceDate: today,
-            notes: sanitized.notes,
-            updatedAt: serverTimestamp(),
-          });
+          if (batch && user) {
+            const ref = doc(db, 'users', user.uid, 'holdings', existing.id);
+            batch.update(ref, {
+              quantity: sanitized.quantity,
+              avgCost: sanitized.avgCost,
+              currentPrice: sanitized.currentPrice,
+              previousClose: existing.currentPrice,
+              couponRate: sanitized.couponRate,
+              sipAmount: preservedSip,
+              sipDay: preservedSipDay,
+              dividendCutoffDate: preservedDivCutoff,
+              dividendValue: preservedDivValue,
+              ownerRelation: preservedRelation,
+              holderName: preservedHolderName,
+              source: 'STATEMENT',
+              lastPriceDate: today,
+              notes: sanitized.notes,
+              updatedAt: serverTimestamp(),
+            });
+          }
           nextHoldingsMap.set(existing.id, {
             ...existing,
             quantity: sanitized.quantity,
@@ -792,48 +1028,70 @@ export function usePortfolio() {
             lastPriceDate: today,
             notes: sanitized.notes,
           });
-        } else {
-          const newRef = doc(collection(db, 'users', uid, 'holdings'));
+        } else if (batch && user) {
+          const newRef = doc(collection(db, 'users', user.uid, 'holdings'));
           batch.set(newRef, {
-            uid,
+            uid: user.uid,
             ...sanitized,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
           nextHoldingsMap.set(newRef.id, {
             id: newRef.id,
-            uid,
+            uid: user.uid,
+            ...sanitized,
+          });
+        } else {
+          const newId = makeLocalId('hld');
+          nextHoldingsMap.set(newId, {
+            id: newId,
+            uid: activeUid,
             ...sanitized,
           });
         }
       }
 
-      const importRef = doc(collection(db, 'users', uid, 'statementImports'));
-      batch.set(importRef, {
-        uid,
+      const importRecord: Omit<StatementImportRecord, 'id'> = {
+        uid: activeUid,
         fileName: (meta.fileName || 'Statement').slice(0, 160),
         brokerOrInstitution: (meta.brokerOrInstitution || 'Brokerage / Depository').slice(0, 120),
         statementDate: (meta.statementDate || today).slice(0, 20),
         itemsCount: selectedItems.length,
         status: 'APPLIED',
+      };
+
+      const nextHoldingsList = Array.from(nextHoldingsMap.values());
+      if (!user || !batch) {
+        setHoldings(nextHoldingsList);
+        setStatementImports((prev) => [
+          { id: makeLocalId('imp'), ...importRecord },
+          ...prev,
+        ].slice(0, 20));
+        await upsertTodaySnapshot(nextHoldingsList, usdToInr);
+        return;
+      }
+
+      const importRef = doc(collection(db, 'users', user.uid, 'statementImports'));
+      batch.set(importRef, {
+        ...importRecord,
         createdAt: serverTimestamp(),
       });
 
       try {
         await batch.commit();
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `users/${uid}/holdings`);
+        handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}/holdings`);
       }
 
-      await upsertTodaySnapshot(Array.from(nextHoldingsMap.values()), usdToInr);
+      await upsertTodaySnapshot(nextHoldingsList, usdToInr);
     },
     [user, holdings, usdToInr, upsertTodaySnapshot],
   );
 
   const generateMarketRecommendations = useCallback(
     async (profileOverride?: InvestorLifeProfile) => {
-      if (!user || isGeneratingInsights) return;
-      const uid = user.uid;
+      if (isGeneratingInsights) return;
+      const activeUid = user ? user.uid : LOCAL_UID;
       setIsGeneratingInsights(true);
       setSyncError(null);
 
@@ -883,7 +1141,6 @@ export function usePortfolio() {
           throw new Error(data.error || 'Failed to generate market recommendations.');
         }
 
-        const recRef = doc(collection(db, 'users', uid, 'recommendations'));
         const today = getTodayDateStr();
         const VALID_VERDICTS = new Set([
           'STRONG_HOLD',
@@ -915,8 +1172,8 @@ export function usePortfolio() {
             })
           : [];
 
-        const docPayload = {
-          uid,
+        const basePayload = {
+          uid: activeUid,
           generatedDate: /^\d{4}-\d{2}-\d{2}$/.test(data.generatedDate || '')
             ? data.generatedDate
             : today,
@@ -930,16 +1187,25 @@ export function usePortfolio() {
           globalActions: (data.globalActions || []).slice(0, 8).map((s) => String(s).slice(0, 400)),
           holdingAnalyses: normalizedAnalyses,
           sources: (data.sources || []).slice(0, 8).map((s) => String(s).slice(0, 400)),
-          createdAt: serverTimestamp(),
         };
 
+        if (!user) {
+          const localRec: MarketRecommendationData = { id: makeLocalId('rec'), ...basePayload };
+          setRecommendations((prev) => [localRec, ...prev].slice(0, 10));
+          return;
+        }
+
+        const recRef = doc(collection(db, 'users', user.uid, 'recommendations'));
         try {
-          await setDoc(recRef, docPayload);
+          await setDoc(recRef, {
+            ...basePayload,
+            createdAt: serverTimestamp(),
+          });
         } catch (fsError) {
           handleFirestoreError(
             fsError,
             OperationType.CREATE,
-            `users/${uid}/recommendations/${recRef.id}`,
+            `users/${user.uid}/recommendations/${recRef.id}`,
           );
         }
       } catch (err) {
@@ -965,26 +1231,33 @@ export function usePortfolio() {
   const sendAdvisorMessage = useCallback(
     async (rawText: string) => {
       const content = rawText.trim().slice(0, 3900);
-      if (!user || !content || isChatResponding) return;
-      const uid = user.uid;
+      if (!content || isChatResponding) return;
+      const activeUid = user ? user.uid : LOCAL_UID;
       setIsChatResponding(true);
       setChatError(null);
 
       try {
-        const userMsgRef = doc(collection(db, 'users', uid, 'advisorMessages'));
-        try {
-          await setDoc(userMsgRef, {
-            uid,
-            role: 'user',
-            content,
-            createdAt: serverTimestamp(),
-          });
-        } catch (fsErr) {
-          handleFirestoreError(
-            fsErr,
-            OperationType.CREATE,
-            `users/${uid}/advisorMessages/${userMsgRef.id}`,
-          );
+        if (!user) {
+          setAdvisorMessages((prev) => [
+            ...prev,
+            { id: makeLocalId('msg'), uid: LOCAL_UID, role: 'user' as const, content },
+          ].slice(-60));
+        } else {
+          const userMsgRef = doc(collection(db, 'users', user.uid, 'advisorMessages'));
+          try {
+            await setDoc(userMsgRef, {
+              uid: user.uid,
+              role: 'user',
+              content,
+              createdAt: serverTimestamp(),
+            });
+          } catch (fsErr) {
+            handleFirestoreError(
+              fsErr,
+              OperationType.CREATE,
+              `users/${user.uid}/advisorMessages/${userMsgRef.id}`,
+            );
+          }
         }
 
         const historyForApi = [
@@ -1037,7 +1310,6 @@ export function usePortfolio() {
           throw new Error(data.error || 'Gemini Chat LLM could not respond right now.');
         }
 
-        const assistantRef = doc(collection(db, 'users', uid, 'advisorMessages'));
         const followUps = (data.followUpQuestions || [])
           .slice(0, 5)
           .map((q) => String(q).slice(0, 380));
@@ -1046,7 +1318,40 @@ export function usePortfolio() {
           ? data.suggestedHoldingOperations.slice(0, 20)
           : [];
         const recordSummary = String(data.suggestedRecordSummary || '').slice(0, 380);
+        const assistantContent = (data.reply || 'I reviewed your portfolio. Let me know what you would like to explore next.').slice(0, 3900);
 
+        if (!user) {
+          const msgId = makeLocalId('msg');
+          if (data.suggestedProfilePatch && Object.keys(data.suggestedProfilePatch).length > 0) {
+            setChatPatches((prev) => ({
+              ...prev,
+              [msgId]: data.suggestedProfilePatch!,
+            }));
+          }
+          if (recordOps.length > 0) {
+            setChatHoldingOps((prev) => ({
+              ...prev,
+              [msgId]: recordOps,
+            }));
+          }
+          setAdvisorMessages((prev) => [
+            ...prev,
+            {
+              id: msgId,
+              uid: LOCAL_UID,
+              role: 'assistant' as const,
+              content: assistantContent,
+              followUpQuestions: followUps,
+              suggestedProfileSummary: profileSummary,
+              profileApplied: false,
+              suggestedRecordSummary: recordSummary,
+              recordCorrectionsApplied: false,
+            },
+          ].slice(-60));
+          return;
+        }
+
+        const assistantRef = doc(collection(db, 'users', user.uid, 'advisorMessages'));
         if (data.suggestedProfilePatch && Object.keys(data.suggestedProfilePatch).length > 0) {
           setChatPatches((prev) => ({
             ...prev,
@@ -1062,9 +1367,9 @@ export function usePortfolio() {
 
         try {
           await setDoc(assistantRef, {
-            uid,
+            uid: activeUid,
             role: 'assistant',
-            content: (data.reply || 'I reviewed your portfolio. Let me know what you would like to explore next.').slice(0, 3900),
+            content: assistantContent,
             followUpQuestions: followUps,
             suggestedProfileSummary: profileSummary,
             profileApplied: false,
@@ -1076,7 +1381,7 @@ export function usePortfolio() {
           handleFirestoreError(
             fsErr,
             OperationType.CREATE,
-            `users/${uid}/advisorMessages/${assistantRef.id}`,
+            `users/${user.uid}/advisorMessages/${assistantRef.id}`,
           );
         }
       } catch (err) {
@@ -1100,8 +1405,6 @@ export function usePortfolio() {
 
   const applyChatProfileUpdate = useCallback(
     async (messageId: string, patch: Partial<InvestorLifeProfile>) => {
-      if (!user) return;
-      const uid = user.uid;
       const base: InvestorLifeProfile = settings?.lifeProfile ?? {
         investorAge: 36,
         retirementTargetAge: 58,
@@ -1120,11 +1423,18 @@ export function usePortfolio() {
       const merged = sanitizeLifeProfile({ ...base, ...patch });
       await updateLifeProfile(merged);
 
-      const msgRef = doc(db, 'users', uid, 'advisorMessages', messageId);
+      if (!user) {
+        setAdvisorMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, profileApplied: true } : m)),
+        );
+        return;
+      }
+
+      const msgRef = doc(db, 'users', user.uid, 'advisorMessages', messageId);
       try {
         await updateDoc(msgRef, { profileApplied: true });
       } catch (fsErr) {
-        handleFirestoreError(fsErr, OperationType.UPDATE, `users/${uid}/advisorMessages/${messageId}`);
+        handleFirestoreError(fsErr, OperationType.UPDATE, `users/${user.uid}/advisorMessages/${messageId}`);
       }
     },
     [user, settings?.lifeProfile, updateLifeProfile],
@@ -1132,10 +1442,10 @@ export function usePortfolio() {
 
   const applyChatRecordCorrections = useCallback(
     async (messageId: string, operations: ChatHoldingOperation[]) => {
-      if (!user || operations.length === 0) return;
-      const uid = user.uid;
+      if (operations.length === 0) return;
+      const activeUid = user ? user.uid : LOCAL_UID;
       const today = getTodayDateStr();
-      const batch = writeBatch(db);
+      const batch = user ? writeBatch(db) : null;
       const nextHoldingsMap = new Map(holdings.map((h) => [h.id, h]));
       let appliedCount = 0;
 
@@ -1170,11 +1480,13 @@ export function usePortfolio() {
             notes: op.notes !== undefined ? op.notes : existing.notes,
             lastPriceDate: existing.lastPriceDate || today,
           });
-          const ref = doc(db, 'users', uid, 'holdings', existing.id);
-          batch.update(ref, {
-            ...sanitized,
-            updatedAt: serverTimestamp(),
-          });
+          if (batch && user) {
+            const ref = doc(db, 'users', user.uid, 'holdings', existing.id);
+            batch.update(ref, {
+              ...sanitized,
+              updatedAt: serverTimestamp(),
+            });
+          }
           nextHoldingsMap.set(existing.id, { ...existing, ...sanitized });
           appliedCount++;
         } else if (op.operation === 'ADD' && op.name && op.symbol) {
@@ -1206,33 +1518,55 @@ export function usePortfolio() {
             notes: op.notes || 'Added via Gemini Chat LLM',
             lastPriceDate: today,
           });
-          const newRef = doc(collection(db, 'users', uid, 'holdings'));
-          batch.set(newRef, {
-            uid,
-            ...sanitized,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          nextHoldingsMap.set(newRef.id, { id: newRef.id, uid, ...sanitized });
+          if (batch && user) {
+            const newRef = doc(collection(db, 'users', user.uid, 'holdings'));
+            batch.set(newRef, {
+              uid: user.uid,
+              ...sanitized,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            nextHoldingsMap.set(newRef.id, { id: newRef.id, uid: user.uid, ...sanitized });
+          } else {
+            const newId = makeLocalId('hld');
+            nextHoldingsMap.set(newId, { id: newId, uid: activeUid, ...sanitized });
+          }
           appliedCount++;
         } else if (op.operation === 'DELETE' && op.holdingId && nextHoldingsMap.has(op.holdingId)) {
-          const ref = doc(db, 'users', uid, 'holdings', op.holdingId);
-          batch.delete(ref);
+          if (batch && user) {
+            const ref = doc(db, 'users', user.uid, 'holdings', op.holdingId);
+            batch.delete(ref);
+          }
           nextHoldingsMap.delete(op.holdingId);
           appliedCount++;
         }
       }
 
-      const msgRef = doc(db, 'users', uid, 'advisorMessages', messageId);
+      const nextList = Array.from(nextHoldingsMap.values());
+      if (!user || !batch) {
+        setHoldings(nextList);
+        setAdvisorMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, recordCorrectionsApplied: true } : m)),
+        );
+        await upsertTodaySnapshot(nextList, usdToInr);
+        if (appliedCount > 0) {
+          setSyncMessage(
+            `Applied ${appliedCount} record ${appliedCount === 1 ? 'change' : 'changes'} from Gemini Chat LLM.`,
+          );
+        }
+        return;
+      }
+
+      const msgRef = doc(db, 'users', user.uid, 'advisorMessages', messageId);
       batch.update(msgRef, { recordCorrectionsApplied: true });
 
       try {
         await batch.commit();
       } catch (fsErr) {
-        handleFirestoreError(fsErr, OperationType.WRITE, `users/${uid}/holdings`);
+        handleFirestoreError(fsErr, OperationType.WRITE, `users/${user.uid}/holdings`);
       }
 
-      await upsertTodaySnapshot(Array.from(nextHoldingsMap.values()), usdToInr);
+      await upsertTodaySnapshot(nextList, usdToInr);
       if (appliedCount > 0) {
         setSyncMessage(
           `Applied ${appliedCount} record ${appliedCount === 1 ? 'change' : 'changes'} from Gemini Chat LLM.`,
@@ -1243,7 +1577,14 @@ export function usePortfolio() {
   );
 
   const clearAdvisorChat = useCallback(async () => {
-    if (!user || advisorMessages.length === 0) return;
+    if (advisorMessages.length === 0) return;
+    if (!user) {
+      setAdvisorMessages([]);
+      setChatPatches({});
+      setChatHoldingOps({});
+      setChatError(null);
+      return;
+    }
     const uid = user.uid;
     const batch = writeBatch(db);
     for (const m of advisorMessages) {
@@ -1260,8 +1601,7 @@ export function usePortfolio() {
   }, [user, advisorMessages]);
 
   const loadSamplePortfolio = useCallback(async () => {
-    if (!user || holdings.length > 0) return;
-    const uid = user.uid;
+    if (holdings.length > 0) return;
     const today = getTodayDateStr();
 
     const samples: HoldingInput[] = [
@@ -1426,6 +1766,18 @@ export function usePortfolio() {
       },
     ];
 
+    if (!user) {
+      const localList: Holding[] = samples.map((s) => ({
+        id: makeLocalId('hld'),
+        uid: LOCAL_UID,
+        ...sanitizeHoldingInput(s),
+      }));
+      setHoldings(localList);
+      await upsertTodaySnapshot(localList, usdToInr);
+      return;
+    }
+
+    const uid = user.uid;
     const batch = writeBatch(db);
     const createdList: Holding[] = [];
 
@@ -1471,6 +1823,8 @@ export function usePortfolio() {
     isSigningIn,
     authError,
     signInWithGoogle,
+    signInWithGoogleRedirect,
+    cancelSignIn,
     signOutUser,
     updatePreferences,
     updateLifeProfile,

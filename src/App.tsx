@@ -6,6 +6,7 @@ import {
   Compass,
   FileDown,
   FileUp,
+  LogIn,
   LogOut,
   MessageSquare,
   RefreshCw,
@@ -51,6 +52,8 @@ function PortfolioWorkspace() {
     isSigningIn,
     authError,
     signInWithGoogle,
+    signInWithGoogleRedirect,
+    cancelSignIn,
     signOutUser,
     updatePreferences,
     updateLifeProfile,
@@ -107,101 +110,6 @@ function PortfolioWorkspace() {
     );
   }
 
-  // Signed-out Experience (Full-width structured split)
-  if (!user) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex flex-col">
-        <TopBar
-          activeTab={activeTab}
-          onSelectTab={setActiveTab}
-          isSignedIn={false}
-          onPrimaryAction={() => void signInWithGoogle()}
-          primaryActionDisabled={isSigningIn}
-          primaryActionLabel={isSigningIn ? 'Signing in...' : 'Sign In'}
-        />
-
-        <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-12 lg:py-20 flex items-center">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 w-full items-stretch">
-            <div className="lg:col-span-7 flex flex-col justify-center">
-              <h1 className="font-display text-4xl lg:text-5xl font-bold tracking-tight text-slate-900 leading-[1.12] max-w-2xl text-balance">
-                Unified Daily Tracking for Every Asset Class You Own
-              </h1>
-              <p className="text-base text-slate-600 mt-5 max-w-xl leading-relaxed">
-                Track Indian and US stocks, NPS Tier I/II, EPF, Sovereign Gold Bonds, REITs,
-                InvITs, and mutual funds in one consolidated ledger. Automatically sync daily
-                prices, reconcile uploaded statements, and receive India, US, and Global market
-                recommendations.
-              </p>
-
-              <div className="mt-8 flex flex-wrap items-center gap-4">
-                <button
-                  type="button"
-                  disabled={isSigningIn}
-                  onClick={() => void signInWithGoogle()}
-                  className="px-6 py-3 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                >
-                  {isSigningIn ? 'Signing in...' : 'Continue with Google'}
-                </button>
-                <span className="text-xs text-slate-500">
-                  Private Firestore persistence · INR &amp; USD conversion
-                </span>
-              </div>
-              {authError && (
-                <p role="alert" className="mt-3 text-xs font-medium text-red-700">
-                  {authError}
-                </p>
-              )}
-            </div>
-
-            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-8 flex flex-col justify-between">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900 mb-1">
-                  Supported Instruments &amp; Workflows
-                </h2>
-                <p className="text-xs text-slate-500 mb-6">
-                  Built for multi-currency personal wealth portfolios
-                </p>
-
-                <div className="divide-y divide-slate-100 text-sm">
-                  {[
-                    {
-                      title: 'Equities & ETFs',
-                      detail: 'NSE, BSE, NASDAQ, NYSE & Global funds',
-                    },
-                    {
-                      title: 'Retirement Accounts',
-                      detail: 'NPS Tier I/II & EPFO daily yield accrual',
-                    },
-                    {
-                      title: 'Fixed Income & Real Assets',
-                      detail: 'SGBs, G-Secs, NCDs, REITs & InvITs',
-                    },
-                    {
-                      title: 'Automated Statement Parser',
-                      detail: 'Import CAS PDFs, broker CSVs & passbooks',
-                    },
-                    {
-                      title: 'Cross-Market Strategy',
-                      detail: 'Live grounded India, US & Global insights',
-                    },
-                  ].map((item) => (
-                    <div
-                      key={item.title}
-                      className="py-3.5 flex items-baseline justify-between gap-4"
-                    >
-                      <span className="font-medium text-slate-900">{item.title}</span>
-                      <span className="text-xs text-slate-500 text-right">{item.detail}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        </main>
-      </div>
-    );
-  }
-
   const displayNetWorth =
     baseCurrency === 'INR' ? metrics.totalValueInr : metrics.totalValueUsd;
   const secondaryNetWorth =
@@ -232,7 +140,7 @@ function PortfolioWorkspace() {
         <div className="max-w-[1440px] mx-auto px-6 py-3 flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
             <span className="font-medium text-slate-900">
-              {user.displayName || user.email}
+              {user ? user.displayName || user.email : 'Local Workspace'}
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
@@ -326,16 +234,55 @@ function PortfolioWorkspace() {
               <span>Export Report</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => void signOutUser()}
-              title="Sign out"
-              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
+            {user ? (
+              <button
+                type="button"
+                onClick={() => void signOutUser()}
+                title="Sign out"
+                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            ) : (
+              <div className="inline-flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void signInWithGoogle()}
+                  title="Optional: sign in with Google to sync across devices"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>{isSigningIn ? 'Signing in...' : 'Sync Account'}</span>
+                </button>
+                {isSigningIn && (
+                  <button
+                    type="button"
+                    onClick={cancelSignIn}
+                    className="text-xs font-medium text-slate-500 hover:text-slate-900 underline cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
+        {authError && !user && (
+          <div className="max-w-[1440px] mx-auto px-6 pb-3 flex flex-wrap items-center gap-3 text-xs text-red-700">
+            <span role="alert">{authError}</span>
+            {typeof window !== 'undefined' &&
+              ['localhost', '127.0.0.1'].includes(window.location.hostname) && (
+                <button
+                  type="button"
+                  onClick={() => void signInWithGoogleRedirect()}
+                  className="font-medium text-teal-800 hover:text-teal-900 underline cursor-pointer"
+                >
+                  Use same-window sign-in
+                </button>
+              )}
+          </div>
+        )}
       </div>
 
       {/* Main Content Viewport */}
@@ -619,8 +566,8 @@ function PortfolioWorkspace() {
       <PortfolioPrintModal
         isOpen={printModalOpen}
         onClose={() => setPrintModalOpen(false)}
-        investorName={user.displayName || ''}
-        investorEmail={user.email || ''}
+        investorName={user?.displayName || 'Local Workspace'}
+        investorEmail={user?.email || ''}
         holdings={holdings}
         snapshots={snapshots}
         metrics={metrics}

@@ -247,11 +247,6 @@ async function createMainWindow() {
           autoHideMenuBar: true,
           show: true,
           backgroundColor: '#ffffff',
-          webPreferences: {
-            nodeIntegration: false,
-            contextIsolation: true,
-            sandbox: true,
-          },
         },
       };
     }
@@ -261,9 +256,6 @@ async function createMainWindow() {
 
   mainWindow.webContents.on('did-create-window', (childWindow) => {
     childWindow.setMenuBarVisibility(false);
-    if (cleanUserAgent) {
-      childWindow.webContents.setUserAgent(cleanUserAgent);
-    }
     childWindow.focus();
     childWindow.webContents.setWindowOpenHandler(({ url, frameName }) => {
       if (isAllowedAuthPopupUrl(url, serverUrl, frameName)) {
@@ -276,6 +268,11 @@ async function createMainWindow() {
       if (!isAllowedAuthPopupUrl(targetUrl, serverUrl)) {
         event.preventDefault();
         openExternalSafely(targetUrl);
+      }
+    });
+    childWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl) => {
+      if (errorCode !== -3) {
+        console.error('Auth popup load error:', errorCode, errorDescription, validatedUrl);
       }
     });
   });
@@ -307,6 +304,30 @@ app.whenReady().then(async () => {
     if (cleanUserAgent) {
       session.defaultSession.setUserAgent(cleanUserAgent);
     }
+
+    // Preserve window.opener across Google/Firebase OAuth popup redirects inside Electron
+    session.defaultSession.webRequest.onHeadersReceived(
+      {
+        urls: [
+          'http://localhost:*/*',
+          'http://127.0.0.1:*/*',
+          'https://*.firebaseapp.com/__/auth/*',
+          'https://*.web.app/__/auth/*',
+          'https://accounts.google.com/*',
+        ],
+      },
+      (details, callback) => {
+        const responseHeaders = { ...(details.responseHeaders || {}) };
+        for (const key of Object.keys(responseHeaders)) {
+          if (key.toLowerCase() === 'cross-origin-opener-policy') {
+            delete responseHeaders[key];
+          }
+        }
+        responseHeaders['Cross-Origin-Opener-Policy'] = ['unsafe-none'];
+        callback({ responseHeaders });
+      },
+    );
+
     await createMainWindow();
   } catch (err) {
     dialog.showErrorBox(
